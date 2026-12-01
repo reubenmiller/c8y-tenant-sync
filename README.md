@@ -1817,6 +1817,12 @@ c8y tenant-sync run -f tenant.yaml --target t12345 --target child.example.com
 c8y tenant-sync run -f tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
 ```
 
+The same manifest can also be run from inside one of its target tenants. A `targets` entry which is the tenant of the session (by ID or domain) is applied as the current tenant, with the session's credentials, since a tenant can only look up its child tenants. To apply a manifest to the session's tenant only, whatever its targets section selects, use `--ignore-targets`:
+
+```bash
+c8y tenant-sync run -f tenant.yaml --ignore-targets
+```
+
 Application subscriptions and feature toggles are managed directly from the parent (their APIs address the target tenant by ID). Everything else (tenant options, software/firmware/configuration repositories, device profiles, hooks) runs *inside* each target tenant and therefore needs per-tenant credentials, configured via `targets.credentials`:
 
 ```yaml

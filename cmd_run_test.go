@@ -79,3 +79,15 @@ func TestMergeTargetOverrides(t *testing.T) {
 		assert.True(t, spec.IncludesCurrent())
 	})
 }
+
+func TestIgnoreTargets(t *testing.T) {
+	manifest := &Manifest{Targets: &TargetsSpec{Tenants: []string{"t12345"}, AllChildren: true}}
+	require.NoError(t, ignoreTargets(manifest, nil))
+	assert.Nil(t, manifest.Targets, "the current tenant only")
+
+	manifest = &Manifest{Targets: &TargetsSpec{Tenants: []string{"t12345"}}}
+	err := ignoreTargets(manifest, &TargetsSpec{AllChildren: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "can't be combined")
+	assert.NotNil(t, manifest.Targets)
+}

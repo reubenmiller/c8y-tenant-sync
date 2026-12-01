@@ -27,6 +27,7 @@ type runOptions struct {
 	allChildren       bool
 	targetSelector    string
 	includeCurrent    bool
+	ignoreTargets     bool
 	credentialsMode   string
 	secretsFile       string
 	secretsEncryption string
@@ -68,6 +69,7 @@ current directory.`,
 			example{"run -f tenant.yaml --force", "Replace existing version binaries and configuration files"},
 			example{"run -f tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
 			example{"run -f tenant.yaml --target-selector \"domain=*.example.com\" --include-current", "Apply the manifest to matching tenants and the current tenant"},
+			example{"run -f tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run -f tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
 			example{"run -f tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
 			example{"run -f tenant.yaml --dry --fail-on-change", "Exit with an error when the tenant differs from the manifest (drift check)"},
@@ -90,6 +92,7 @@ current directory.`,
 	flags.BoolVar(&opts.allChildren, "all-children", false, "Apply to all child tenants of the current tenant (overrides the manifest targets section)")
 	flags.StringVar(&opts.targetSelector, "target-selector", "", "Apply to tenants matching criteria, e.g. domain=*.example.com,company=ACME (overrides the manifest targets section)")
 	flags.BoolVar(&opts.includeCurrent, "include-current", false, "Also include the current tenant when other target flags are used")
+	flags.BoolVar(&opts.ignoreTargets, "ignore-targets", false, "Ignore the manifest targets section and apply the manifest to the current tenant only (e.g. when running from inside a target tenant)")
 	flags.StringVar(&opts.credentialsMode, "credentials-mode", "", "How credentials for other tenants are obtained: "+CredentialsModeServiceUser+", "+CredentialsModeSessions+" or "+CredentialsModeTenantAdmin+" (overrides the manifest)")
 	flags.StringVar(&opts.secretsFile, "secrets-file", "", "File which stores the values of ${generate:NAME} references (default: <manifest>.secrets.yaml)")
 	flags.StringVar(&opts.secretsEncryption, "secrets-encryption", string(SecretsEncryptionAuto), "Encrypt the secrets file with sops: auto (when sops and a .sops.yaml are found), sops (required) or none")
@@ -193,6 +196,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 	targets, err := targetsFromFlags(opts.targets, opts.allChildren, opts.targetSelector, opts.includeCurrent)
 	if err != nil {
 		return err
+	}
+	if opts.ignoreTargets {
+		if err := ignoreTargets(manifest, targets); err != nil {
+			return err
+		}
 	}
 	targets = mergeTargetOverrides(manifest.Targets, targets, opts.credentialsMode)
 	if err := targets.Validate(); err != nil {
@@ -351,6 +359,20 @@ func manifestSecretValues(manifest *Manifest) []string {
 		}
 	}
 	return values
+}
+
+// ignoreTargets drops the targets section of the manifest (--ignore-targets),
+// so the manifest is applied to the current tenant only with the base
+// credentials, e.g. when it is run from inside one of its target tenants
+func ignoreTargets(manifest *Manifest, fromFlags *TargetsSpec) error {
+	if fromFlags != nil {
+		return fmt.Errorf("--ignore-targets can't be combined with --target, --all-children, --target-selector or --include-current")
+	}
+	if manifest.Targets.HasRemoteSelection() {
+		fmt.Println("ℹ️  --ignore-targets: the targets section is ignored, applying to the current tenant only")
+	}
+	manifest.Targets = nil
+	return nil
 }
 
 // targetsFromFlags builds a targets spec from the CLI flags. It returns nil

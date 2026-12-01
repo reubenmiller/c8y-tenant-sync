@@ -482,9 +482,25 @@ type ApplicationSpec struct {
 	// binary is uploaded whenever its version differs from manifest.version.
 	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the web application binary (zip) comes from; must resolve to a single file. The application is owned by the tenant running the sync (a built-in application of the same name such as devicemanagement is replaced by a tenant-owned copy) and the binary is uploaded whenever the source version differs from the application manifest.version"`
 
+	// Owner decides which tenant owns the copy of an application with a
+	// source and the application which the extensions are installed into
+	Owner string `yaml:"owner" json:"owner,omitempty" jsonschema:"description=Which tenant owns the web application which the source is uploaded to and the extensions are installed into: sync (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target),enum=sync,enum=target"`
+
 	// Extensions are installed into the application (additive: installed
 	// extensions which are not listed are kept)
 	Extensions []ApplicationExtensionSpec `yaml:"extensions" json:"extensions,omitempty" jsonschema:"description=UI extensions to install into the application (additive: other installed extensions are kept; installed: false removes one). The application must be owned by the tenant running the sync: give it a source to replace a built-in application with a tenant-owned copy"`
+}
+
+// Application owners: the tenant running the sync or each target tenant
+const (
+	ApplicationOwnerSync   = "sync"
+	ApplicationOwnerTarget = "target"
+)
+
+// TargetOwned reports whether each target tenant owns its own copy of the
+// application (owner: target)
+func (a ApplicationSpec) TargetOwned() bool {
+	return a.Owner == ApplicationOwnerTarget
 }
 
 // ApplicationExtensionSpec is a UI extension installed into a web
@@ -1891,6 +1907,15 @@ func (m *Manifest) Validate() error {
 			errs = append(errs, fmt.Sprintf("applications[%d]: keepBinaries must not be negative", i))
 		} else if app.KeepBinaries > 0 && app.Source == nil {
 			errs = append(errs, fmt.Sprintf("applications[%d]: keepBinaries requires a source", i))
+		}
+		switch app.Owner {
+		case "", ApplicationOwnerSync:
+		case ApplicationOwnerTarget:
+			if app.Source == nil && len(app.Extensions) == 0 {
+				errs = append(errs, fmt.Sprintf("applications[%d]: owner: target requires a source or extensions", i))
+			}
+		default:
+			errs = append(errs, fmt.Sprintf("applications[%d]: owner must be %s or %s, got %q", i, ApplicationOwnerSync, ApplicationOwnerTarget, app.Owner))
 		}
 		if len(app.Extensions) > 0 && !app.IsSubscribed() {
 			errs = append(errs, fmt.Sprintf("applications[%d]: extensions can't be installed into an application with subscribed: false", i))

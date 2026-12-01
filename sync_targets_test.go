@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTargetsSpecSelection(t *testing.T) {
@@ -80,4 +83,22 @@ func TestDryRunTargets(t *testing.T) {
 			"tenants matching domain=*.x.com,company=ACME",
 		}, labels)
 	})
+}
+
+// A target which is the tenant running the sync is applied as the current
+// tenant: a tenant can't look itself up by domain (it only lists its child
+// tenants), so the same manifest also runs from inside the target tenant
+func TestResolveTargetsMatchesTheCurrentTenantByDomain(t *testing.T) {
+	f := newFakeC8y(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t123", "domainName": "t123.example.com"})
+	s := newFakeSyncer(t, f)
+
+	for _, entry := range []string{"T123.example.com", "t123"} {
+		targets, err := s.resolveTargets(context.Background(), &TargetsSpec{Tenants: []string{entry}})
+		require.NoError(t, err)
+		require.Len(t, targets, 1, entry)
+		assert.Equal(t, "t123", targets[0].TenantID)
+		assert.True(t, targets[0].Current, "%s is the current tenant", entry)
+	}
+	assert.Empty(t, f.Requests(http.MethodGet, "/tenant/tenants"), "no tenant lookup by domain")
 }

@@ -50,16 +50,37 @@ func (s *Syncer) ensureHostedApplication(ctx context.Context, spec ApplicationSp
 			fmt.Errorf("could not read the tenant running the sync (the owner of the web application)"))
 		return "", false
 	}
+	if s.appOwners == nil {
+		s.appOwners = map[string]string{}
+	}
+	s.appOwners[spec.Name] = owner
+	return s.ensureOwnedHostedApplication(ctx, spec, owner, spec.Name)
+}
+
+// ManagementTenant owns the built-in applications which every tenant uses
+const ManagementTenant = "management"
+
+// errManagementOwned is the error for a web application which would be
+// changed in the management tenant, which owns the built-in applications
+// used by every tenant of the platform
+func errManagementOwned(name string) error {
+	return fmt.Errorf("the web application %q would be owned by the %s tenant, which owns the built-in applications used by every tenant of the platform: set owner: target to give each target tenant its own copy instead", name, ManagementTenant)
+}
+
+// ensureOwnedHostedApplication keeps the web application owned by the owner
+// tenant (the tenant of ctx) at the version of its source. The self link is
+// cached under cacheKey.
+func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec ApplicationSpec, owner, cacheKey string) (string, bool) {
+	if owner == ManagementTenant {
+		s.record(SectionApplications, spec.Name, ActionFailed, "", errManagementOwned(spec.Name))
+		return "", false
+	}
 
 	own, foreign, err := s.hostedApplicationsByName(ctx, spec.Name, owner)
 	if err != nil {
 		s.record(SectionApplications, spec.Name, ActionFailed, "lookup", err)
 		return "", false
 	}
-	if s.appOwners == nil {
-		s.appOwners = map[string]string{}
-	}
-	s.appOwners[spec.Name] = owner
 
 	// List the source without downloading to read the version
 	probe := *s.Resolver
@@ -118,11 +139,11 @@ func (s *Syncer) ensureHostedApplication(ctx context.Context, spec ApplicationSp
 				}
 				if rotate.Err != nil {
 					s.record(SectionApplications, spec.Name, ActionFailed, detail+"; delete old binaries", rotate.Err)
-					return s.cacheAppSelfLink(spec.Name, own.Self()), true
+					return s.cacheAppSelfLink(cacheKey, own.Self()), true
 				}
 			}
 			s.record(SectionApplications, spec.Name, action, detail, nil)
-			return s.cacheAppSelfLink(spec.Name, own.Self()), true
+			return s.cacheAppSelfLink(cacheKey, own.Self()), true
 		}
 	}
 
@@ -201,7 +222,7 @@ func (s *Syncer) ensureHostedApplication(ctx context.Context, spec ApplicationSp
 	} else {
 		s.record(SectionApplications, spec.Name, action, detail, nil)
 	}
-	return s.cacheAppSelfLink(spec.Name, result.Data.Self()), true
+	return s.cacheAppSelfLink(cacheKey, result.Data.Self()), true
 }
 
 // desiredDescription is the description of the application: the one in the
@@ -244,9 +265,18 @@ func (s *Syncer) recordSourceError(spec ApplicationSpec, err error) {
 // owned by the owner tenant (nil if none) and any other HOSTED application of
 // that name visible to the tenant (e.g. a built-in one owned by "management")
 func (s *Syncer) hostedApplicationsByName(ctx context.Context, name, owner string) (own, foreign *jsonmodels.Application, err error) {
+	return s.applicationsByName(ctx, name, "HOSTED", owner)
+}
+
+// applicationsByName returns the application of the given name and type
+// (any type when empty) owned by the owner tenant (nil if none) and any other
+// application of that name visible to the tenant. Several tenants can publish
+// an application of the same name (e.g. a MARKET microservice), so the owner
+// decides which one is meant.
+func (s *Syncer) applicationsByName(ctx context.Context, name, appType, owner string) (own, foreign *jsonmodels.Application, err error) {
 	result := s.Client.Applications.List(ctx, applications.ListOptions{
 		Name:              name,
-		Type:              "HOSTED",
+		Type:              appType,
 		PaginationOptions: pagination.PaginationOptions{PageSize: 100},
 	})
 	for app, err := range result.Items() {
@@ -257,7 +287,7 @@ func (s *Syncer) hostedApplicationsByName(ctx context.Context, name, owner strin
 			continue
 		}
 		app := app
-		if app.Get("owner.tenant.id").String() == owner {
+		if owner != "" && app.Get("owner.tenant.id").String() == owner {
 			if own == nil {
 				own = &app
 			}
@@ -266,4 +296,44 @@ func (s *Syncer) hostedApplicationsByName(ctx context.Context, name, owner strin
 		}
 	}
 	return own, foreign, nil
+}
+
+// applicationRef is the reference of the application of the given name and
+// type which the tenant owns or is subscribed to (the applications it may
+// subscribe to other tenants, as listed by /applicationsByTenant), preferring
+// the one it owns. Another tenant may publish an application of the same
+// name (e.g. a MARKET microservice), which a plain lookup by name can return.
+// It falls back to the name, so the lookup reports a missing application as
+// before.
+func (s *Syncer) applicationRef(ctx context.Context, name, appType, tenant string) string {
+	if tenant == "" {
+		return s.Client.Applications.ByName(name, appType)
+	}
+	result := s.Client.Applications.List(ctx, applications.ListOptions{
+		Name:              name,
+		Type:              appType,
+		Tenant:            tenant,
+		PaginationOptions: pagination.PaginationOptions{PageSize: 100},
+	})
+	var first string
+	for app, err := range result.Items() {
+		if err != nil {
+			break
+		}
+		// Also filter by type on the client, so the lookup does not depend
+		// on the server applying the type filter together with tenant
+		if app.Name() != name || (appType != "" && !strings.EqualFold(app.Get("type").String(), appType)) {
+			continue
+		}
+		if app.Get("owner.tenant.id").String() == tenant {
+			return app.ID()
+		}
+		if first == "" {
+			first = app.ID()
+		}
+	}
+	if first != "" {
+		return first
+	}
+	return s.Client.Applications.ByName(name, appType)
 }

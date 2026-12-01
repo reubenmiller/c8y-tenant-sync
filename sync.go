@@ -462,7 +462,7 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 		case SectionExtensions:
 			err = s.SyncExtensions(baseCtx, manifest.Extensions)
 		case SectionApplications:
-			err = s.SyncApplications(baseCtx, manifest.Applications)
+			err = s.SyncApplicationsIn(ctx, baseCtx, manifest.Applications)
 		case SectionDeviceGroups:
 			err = s.SyncDeviceGroups(ctx, manifest.DeviceGroups)
 		case SectionSmartGroups:

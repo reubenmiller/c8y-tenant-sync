@@ -203,3 +203,37 @@ func TestMicroserviceHostingUnknownTriesTheUpload(t *testing.T) {
 	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{{Name: "my-service", Source: &Source{Path: serviceZip(t, "my-service.zip")}}}))
 	assert.Equal(t, ActionCreated, firstResult(s, "my-service").Action, firstResult(s, "my-service").Err)
 }
+
+// Another tenant can publish a microservice of the same name (e.g. a MARKET
+// copy): the one owned by the tenant running the sync is subscribed, not the
+// first one which the name lookup returns
+func TestSyncMicroservicesPrefersOwnedApplicationOnNameClash(t *testing.T) {
+	f := newFakeC8y(t)
+	url := f.server.URL
+	foreign := microservice(url, map[string]any{
+		"id": "60", "self": url + "/application/applications/60",
+		"availability": "MARKET", "owner": map[string]any{"tenant": map[string]any{"id": "t999"}},
+	})
+	own := microservice(url, map[string]any{"availability": "MARKET"})
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{
+		"name": "t123", "applications": map[string]any{"references": []any{}},
+	})
+	f.JSON("GET /application/applications", http.StatusOK, map[string]any{
+		"applications": []any{foreign, own}, "statistics": stats(),
+	})
+	f.JSON("GET /application/applications/60", http.StatusOK, foreign)
+	f.JSON("GET /application/applications/51", http.StatusOK, own)
+	f.JSON("POST /tenant/tenants/t123/applications", http.StatusCreated, map[string]any{})
+
+	s := newFakeSyncer(t, f)
+	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{{Name: "my-service"}}))
+
+	result := firstResult(s, "my-service")
+	assert.Equal(t, ActionUpdated, result.Action, result.Detail)
+	reqs := f.Requests(http.MethodPost, "/tenant/tenants/t123/applications")
+	require.Len(t, reqs, 1)
+	assert.Equal(t, url+"/application/applications/51", reqs[0].Body["application"].(map[string]any)["self"])
+	lookups := exactRequests(f, http.MethodGet, "/application/applications")
+	require.NotEmpty(t, lookups)
+	assert.Contains(t, lookups[0].Query, "tenant=t123", "only applications the tenant owns or is subscribed to are considered")
+}

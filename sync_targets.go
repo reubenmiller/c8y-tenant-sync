@@ -90,6 +90,12 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			add(Target{TenantID: entry})
 			continue
 		}
+		// The tenant running the sync can't list itself (only its child
+		// tenants), so the same manifest also runs from inside a target
+		if strings.EqualFold(entry, current.Data.DomainName()) {
+			add(Target{TenantID: currentID, Domain: current.Data.DomainName()})
+			continue
+		}
 		it := s.Client.Tenants.ListAll(ctx, tenants.ListOptions{
 			Domain:            entry,
 			PaginationOptions: pagination.PaginationOptions{PageSize: 2},

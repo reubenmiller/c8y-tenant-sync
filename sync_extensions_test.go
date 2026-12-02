@@ -504,7 +504,7 @@ func TestClonedApplicationFollowsLatestUploadedInTheSameRun(t *testing.T) {
 	}))
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name:       "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{{Name: "my-widget-plugin"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin"}}...),
 	})
 
 	ext := resultFor(t, s, SectionExtensions)

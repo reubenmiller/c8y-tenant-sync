@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/applications"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/core"
@@ -179,6 +183,13 @@ type appEntry struct {
 	context    string
 	source     *Source
 
+	// manifest overrides the cumulocity.json of a microservice source
+	manifest *MicroserviceManifestSpec
+
+	// keepBinaries is the number of binaries of a microservice with a
+	// source to keep (0 keeps all)
+	keepBinaries int
+
 	// hosted is the web application entry when it has a source: it is kept
 	// as a tenant-owned copy at the version of the source
 	hosted *ApplicationSpec
@@ -193,6 +204,9 @@ func microserviceEntry(spec MicroserviceSpec) appEntry {
 		key:        spec.Key,
 		context:    spec.ContextPath,
 		source:     spec.Source,
+		manifest:   spec.Manifest,
+
+		keepBinaries: spec.KeepBinaries,
 	}
 }
 
@@ -278,8 +292,13 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 				detail = "unsubscribe"
 			} else if entry.hosted != nil {
 				detail = "create tenant-owned copy if missing, upload the source when its version differs, then subscribe"
+			} else if entry.source != nil && entry.manifest != nil {
+				detail = "create/upload if missing or its manifest differs from the shipped manifest plus the overrides, then subscribe"
 			} else if entry.source != nil {
 				detail = "create/upload if missing, then subscribe"
+			}
+			if entry.subscribed && entry.hosted == nil && entry.source != nil && entry.keepBinaries > 0 {
+				detail += fmt.Sprintf("; keep the newest %d binaries", entry.keepBinaries)
 			}
 			s.record(entry.section, entry.name, ActionPlanned, detail, nil)
 		}
@@ -481,24 +500,23 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		case s.Force:
 			reason = "force"
 		}
-		if reason == "" {
+		if reason == "" && entry.manifest == nil {
 			detail := "version " + currentVersion + " already active"
 			if desiredVersion == "" {
 				detail = "binary upload skipped (no version in the source; use --force to re-upload)"
 			}
-			s.record(entry.section, entry.name, ActionUnchanged, detail, nil)
-			return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
+			return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 		}
 	}
 
+	// With manifest overrides and nothing else to upload, the stored
+	// manifest decides, which needs the shipped manifest from the download
+	checkManifest := exists && reason == ""
+
 	// A microservice can only be uploaded into a tenant which may host
 	// microservices: fail before downloading and creating anything
-	if entry.section == SectionMicroservices && !s.Force {
-		if owner, hosting := s.microserviceHosting(ctx); !hosting {
-			s.record(entry.section, entry.name, ActionFailed, "",
-				fmt.Errorf("the tenant %s is not subscribed to %s, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --force to try the upload anyway", owner, FeatureMicroserviceHosting))
-			return "", false
-		}
+	if !checkManifest && !s.checkMicroserviceHosting(ctx, entry) {
+		return "", false
 	}
 
 	// Download before creating the application, so a failed download does
@@ -516,6 +534,55 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		s.record(entry.section, entry.name, ActionFailed, "",
 			fmt.Errorf("application source must provide a local file (url/linkOnly sources are not supported for application binaries)"))
 		return "", false
+	}
+
+	uploadPath := files[0].Path
+	overrides := ""
+	var desired map[string]any
+	if entry.manifest != nil {
+		var err error
+		desired, err = s.overriddenManifest(entry, files[0])
+		if err != nil {
+			return "", false
+		}
+		if checkManifest {
+			stored := map[string]any{}
+			if raw := app.Data.Get("manifest").Raw; raw != "" {
+				_ = json.Unmarshal([]byte(raw), &stored)
+			}
+			drift := manifestDrift(stored, desired)
+			if len(drift) == 0 {
+				detail := "version " + currentVersion + " already active with the manifest overrides"
+				if desiredVersion == "" {
+					detail = "manifest overrides already active (no version in the source; use --force to re-upload)"
+				}
+				return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
+			}
+			reason = "manifest: " + strings.Join(drift, ", ")
+			if !s.checkMicroserviceHosting(ctx, entry) {
+				return "", false
+			}
+		}
+		overrides = " with manifest overrides"
+	}
+	if patched, ok := contextPathManifest(entry, files[0], desired); ok {
+		if desired == nil {
+			overrides = " with context path " + entry.context
+		}
+		desired = patched
+	}
+	if desired != nil {
+		dir, err := os.MkdirTemp("", "tenant-sync-manifest-*")
+		if err != nil {
+			s.record(entry.section, entry.name, ActionFailed, "apply manifest overrides", err)
+			return "", false
+		}
+		defer os.RemoveAll(dir)
+		uploadPath = filepath.Join(dir, files[0].Filename)
+		if err := writePatchedZip(files[0].Path, uploadPath, desired); err != nil {
+			s.record(entry.section, entry.name, ActionFailed, "apply manifest overrides", err)
+			return "", false
+		}
 	}
 
 	if !exists {
@@ -545,7 +612,7 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 	}
 
 	upload := s.Client.Applications.Upload(ctx, app.Data.ID(), applications.UploadFileOptions{
-		FilePath:    files[0].Path,
+		FilePath:    uploadPath,
 		Name:        files[0].Filename,
 		ContentType: "application/zip",
 	})
@@ -562,21 +629,129 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		return "", false
 	}
 
+	action, detail := ActionUpdated, ""
 	switch {
 	case !exists:
-		s.record(entry.section, entry.name, ActionCreated, "created and uploaded "+files[0].Filename, nil)
+		action, detail = ActionCreated, "created and uploaded "+files[0].Filename+overrides
 	case reason == "no binary":
-		s.record(entry.section, entry.name, ActionUpdated, "uploaded "+files[0].Filename+" (the application had no binary)", nil)
+		detail = "uploaded " + files[0].Filename + overrides + " (the application had no binary)"
 	case reason == "version":
 		from := currentVersion
 		if from == "" {
 			from = "unknown"
 		}
-		s.record(entry.section, entry.name, ActionUpdated, fmt.Sprintf("version %s -> %s (uploaded %s)", from, desiredVersion, files[0].Filename), nil)
+		detail = fmt.Sprintf("version %s -> %s (uploaded %s%s)", from, desiredVersion, files[0].Filename, overrides)
+	case strings.HasPrefix(reason, "manifest: "):
+		detail = fmt.Sprintf("%s differs (re-uploaded %s%s)", reason, files[0].Filename, overrides)
 	default:
-		s.record(entry.section, entry.name, ActionUpdated, "re-uploaded "+files[0].Filename, nil)
+		detail = "re-uploaded " + files[0].Filename + overrides
+	}
+
+	// The uploaded binary is now the active one, which is never deleted
+	deleted, err := s.deleteOldBinaries(ctx, entry, app.Data.ID(), upload.Data.Get("activeVersionId").String())
+	detail += deleted
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, detail+"; delete old binaries", err)
+	} else {
+		s.record(entry.section, entry.name, action, detail, nil)
 	}
 	return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
+}
+
+// recordUnchangedBinary records an application whose binary needs no upload.
+// The binaries beyond keepBinaries are still deleted, so lowering the number
+// or binaries left over from earlier deployments are cleaned up on the next
+// run.
+func (s *Syncer) recordUnchangedBinary(ctx context.Context, entry appEntry, app jsonmodels.Application, detail string) (string, bool) {
+	action := ActionUnchanged
+	deleted, err := s.deleteOldBinaries(ctx, entry, app.ID(), app.Get("activeVersionId").String())
+	if deleted != "" {
+		action = ActionUpdated
+		detail += deleted
+	}
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, detail+"; delete old binaries", err)
+	} else {
+		s.record(entry.section, entry.name, action, detail, nil)
+	}
+	return s.cacheAppSelfLink(entry.name, app.Self()), true
+}
+
+// deleteOldBinaries deletes the oldest binaries of the application beyond the
+// keepBinaries of the entry, never the active binary (read from the
+// application when activeID is empty). It returns the note for the result
+// detail, empty when nothing was deleted.
+func (s *Syncer) deleteOldBinaries(ctx context.Context, entry appEntry, appID, activeID string) (string, error) {
+	if entry.keepBinaries <= 0 {
+		return "", nil
+	}
+	rotate := s.Client.Applications.RotateBinaries(ctx, appID, applications.RotateBinariesOptions{
+		Keep:            entry.keepBinaries,
+		ActiveVersionID: activeID,
+	})
+	note := ""
+	if deleted, _ := rotate.Meta["deletedBinaries"].([]string); len(deleted) > 0 {
+		note = fmt.Sprintf("; deleted %d old binaries", len(deleted))
+	}
+	return note, rotate.Err
+}
+
+// checkMicroserviceHosting records a failure and returns false when the
+// entry is a microservice which the tenant running the sync can't host
+// (unless --force is given)
+func (s *Syncer) checkMicroserviceHosting(ctx context.Context, entry appEntry) bool {
+	if entry.section != SectionMicroservices || s.Force {
+		return true
+	}
+	if owner, hosting := s.microserviceHosting(ctx); !hosting {
+		s.record(entry.section, entry.name, ActionFailed, "",
+			fmt.Errorf("the tenant %s is not subscribed to %s, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --force to try the upload anyway", owner, FeatureMicroserviceHosting))
+		return false
+	}
+	return true
+}
+
+// overriddenManifest returns the manifest shipped in the downloaded zip with
+// the manifest overrides of the entry applied. A failure is recorded.
+func (s *Syncer) overriddenManifest(entry appEntry, file ResolvedFile) (map[string]any, error) {
+	shipped, err := readZipManifest(file.Path)
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, "read the shipped manifest", err)
+		return nil, err
+	}
+	desired, err := applyManifestOverrides(shipped, entry.manifest)
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, "apply manifest overrides", err)
+		return nil, err
+	}
+	return desired, nil
+}
+
+// contextPathManifest returns the manifest to upload with the contextPath of
+// the entry, when the entry sets one and the manifest (desired, or else the
+// one shipped in the zip) declares another: variants of one microservice
+// would otherwise share the shipped context path. ok is false when nothing
+// needs to change.
+func contextPathManifest(entry appEntry, file ResolvedFile, desired map[string]any) (map[string]any, bool) {
+	if entry.section != SectionMicroservices || entry.context == "" {
+		return nil, false
+	}
+	manifest := desired
+	if manifest == nil {
+		// A zip without a readable manifest is uploaded as it is, and the
+		// platform decides
+		shipped, err := readZipManifest(file.Path)
+		if err != nil {
+			return nil, false
+		}
+		manifest = shipped
+	}
+	declared, _ := manifest["contextPath"].(string)
+	if declared == "" || declared == entry.context {
+		return nil, false
+	}
+	manifest["contextPath"] = entry.context
+	return manifest, true
 }
 
 // FeatureMicroserviceHosting is the feature application which allows a tenant

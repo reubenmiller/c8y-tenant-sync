@@ -69,7 +69,7 @@ func (ConfigurationSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
 // mirroring Source.Validate
 func (Source) JSONSchemaExtend(schema *jsonschema.Schema) {
 	// Exactly one of the source kinds
-	kinds := []string{"path", "url", "github", "cloudsmith"}
+	kinds := []string{"path", "url", "github", "http", "cloudsmith"}
 	schema.OneOf = nil
 	for _, kind := range kinds {
 		var others []*jsonschema.Schema
@@ -183,15 +183,15 @@ Reference the schema from a manifest for IDE completion (VS Code YAML extension,
   # yaml-language-server: $schema=` + SchemaID,
 		Example: formatExamples(
 			example{"schema", "Print the JSON schema of the manifest"},
-			example{"schema -o tenant.schema.json", "Write the JSON schema to a file, for IDE completion"},
+			example{"schema --output-file tenant.schema.json", "Write the JSON schema to a file, for IDE completion"},
 		),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runSchema(output)
 		},
 	}
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Write the schema to a file instead of stdout")
-	_ = cmd.RegisterFlagCompletionFunc("output", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	cmd.Flags().StringVar(&output, "output-file", "", "Write the schema to a file instead of stdout")
+	_ = cmd.RegisterFlagCompletionFunc("output-file", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"json"}, cobra.ShellCompDirectiveFilterFileExt
 	})
 	return cmd

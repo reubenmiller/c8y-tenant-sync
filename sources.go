@@ -17,7 +17,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
+	"sync"
 )
 
 // ErrNothingToDo marks resolution failures that mean "no artifacts available"
@@ -63,6 +63,14 @@ type SourceResolver struct {
 
 	// GitHubAPI overrides the GitHub API base URL (tests)
 	GitHubAPI string
+
+	// Sources are the named sources which http sources refer to
+	Sources map[string]NamedSourceSpec
+
+	// downloads remembers the files downloaded in this run (shared by
+	// copies of the resolver), so a source used by several entries, such as
+	// variants of one microservice, is downloaded once
+	downloads *downloadCache
 }
 
 func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolver {
@@ -70,8 +78,16 @@ func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolv
 		BaseDir:      baseDir,
 		WorkDir:      workDir,
 		SkipDownload: skipDownload,
-		HTTPClient:   &http.Client{Timeout: 30 * time.Minute},
+		HTTPClient:   DefaultRequestSettings().HTTPClient(),
+		downloads:    &downloadCache{},
 	}
+}
+
+// withRequests makes the resolver retry and time out its requests as
+// configured
+func (r *SourceResolver) withRequests(settings RequestSettings) *SourceResolver {
+	r.HTTPClient = settings.HTTPClient()
+	return r
 }
 
 // Resolve returns the artifacts described by the source
@@ -86,6 +102,8 @@ func (r *SourceResolver) Resolve(source Source) ([]ResolvedFile, error) {
 		}}, nil
 	case source.GitHub != nil:
 		return r.resolveGitHub(source.GitHub)
+	case source.HTTP != nil:
+		return r.resolveHTTP(source.HTTP)
 	case source.Cloudsmith != nil:
 		return r.resolveCloudsmith(source.Cloudsmith)
 	default:
@@ -474,7 +492,17 @@ func (r *SourceResolver) downloadAsset(source *GitHubSource, tag string, asset g
 		return "", err
 	}
 	targetPath := filepath.Join(targetDir, asset.Name)
+	err := r.downloads.once(targetPath, func() error {
+		return r.downloadAssetTo(source, tag, asset, targetPath)
+	})
+	if err != nil {
+		return "", err
+	}
+	return targetPath, nil
+}
 
+// downloadAssetTo downloads a release asset to the target path
+func (r *SourceResolver) downloadAssetTo(source *GitHubSource, tag string, asset githubAsset, targetPath string) error {
 	slog.Info("Downloading release asset",
 		"repo", source.Repo,
 		"tag", tag,
@@ -485,7 +513,7 @@ func (r *SourceResolver) downloadAsset(source *GitHubSource, tag string, asset g
 	// repositories work too (browser_download_url does not accept tokens).
 	req, err := http.NewRequest(http.MethodGet, asset.URL, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
@@ -495,35 +523,35 @@ func (r *SourceResolver) downloadAsset(source *GitHubSource, tag string, asset g
 
 	resp, err := r.HTTPClient.Do(req)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download failed: %s", resp.Status)
+		return fmt.Errorf("download failed: %s", resp.Status)
 	}
 
 	out, err := os.Create(targetPath)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer out.Close()
 
 	hash := sha256.New()
 	if _, err := io.Copy(io.MultiWriter(out, hash), resp.Body); err != nil {
 		os.Remove(targetPath)
-		return "", err
+		return err
 	}
 
 	// Verify the download against the checksum GitHub published
 	if want, ok := strings.CutPrefix(asset.Digest, "sha256:"); ok {
 		if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, want) {
 			os.Remove(targetPath)
-			return "", fmt.Errorf("checksum mismatch: expected sha256 %s, got %s", want, got)
+			return fmt.Errorf("checksum mismatch: expected sha256 %s, got %s", want, got)
 		}
 	}
 
-	return targetPath, nil
+	return nil
 }
 
 // Fetch downloads a file which only references a URL (a url source or a
@@ -551,4 +579,51 @@ func (r *SourceResolver) Fetch(file ResolvedFile) (ResolvedFile, error) {
 	file.Path = target
 	file.Filename = name
 	return file, nil
+}
+
+// downloadCache remembers the files downloaded in this run by their path in
+// the work directory. The paths are derived from what was downloaded (such
+// as the repository, release tag and asset name), so the same path means the
+// same file.
+type downloadCache struct {
+	mu    sync.Mutex
+	files map[string]*cachedDownload
+}
+
+type cachedDownload struct {
+	mu   sync.Mutex
+	done bool
+}
+
+// once runs the download of the file at path unless it already succeeded in
+// this run (and the file is still there). Concurrent downloads of the same
+// file wait for the first one. Without a cache (nil), it always downloads.
+func (c *downloadCache) once(path string, download func() error) error {
+	if c == nil {
+		return download()
+	}
+	c.mu.Lock()
+	if c.files == nil {
+		c.files = map[string]*cachedDownload{}
+	}
+	file, ok := c.files[path]
+	if !ok {
+		file = &cachedDownload{}
+		c.files[path] = file
+	}
+	c.mu.Unlock()
+
+	file.mu.Lock()
+	defer file.mu.Unlock()
+	if file.done {
+		if _, err := os.Stat(path); err == nil {
+			slog.Debug("Using the file downloaded earlier in this run", "path", path)
+			return nil
+		}
+	}
+	if err := download(); err != nil {
+		return err
+	}
+	file.done = true
+	return nil
 }

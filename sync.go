@@ -155,6 +155,10 @@ type Syncer struct {
 	// the tenant; it never writes.
 	DryRunReader *api.Client
 
+	// Requests are the retries and the timeout of the clients the syncer
+	// creates itself (nil: the defaults of the Cumulocity client)
+	Requests *RequestSettings
+
 	// Targets overrides the manifest targets section (set from CLI flags)
 	Targets *TargetsSpec
 
@@ -433,7 +437,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 			targetCtx = api.WithAuth(ctx, *targets[i].Auth)
 		}
 		if s.multiTarget {
-			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Label())
+			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Description())
 		}
 		if err := s.applyTarget(targetCtx, ctx, manifest, only); err != nil {
 			return err

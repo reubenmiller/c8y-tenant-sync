@@ -639,11 +639,15 @@ func (m *Manifest) rebase(dir, rootDir string) {
 //     is replaced), smart group name, global role name, inventory role name, user name,
 //     device profile name, command group name) replace an entry with the same identity in base, at its
 //     position (the later definition wins)
+//   - microservices with the same name are merged field by field: the
+//     fields of over replace those of base, and the manifest overrides are
+//     merged per value
 //   - entries without an identity (trusted certificates, revocation lists,
 //     software, firmware, configuration, SmartREST templates) are all kept
 //     and applied in order
-//   - targets, certificateAuthority and loginOptions from over replace
-//     those of base
+//   - targets, certificateAuthority, loginOptions and requests from over replace
+//     those of base, and a named source of over replaces the source of base
+//     with the same name
 //   - alarmMapping: the mappings are merged by type, and the mode of over
 //     replaces the mode of base when over sets one
 //   - hooks pre/post lists are concatenated, section hooks per section
@@ -652,6 +656,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 		Targets:              base.Targets,
 		CertificateAuthority: base.CertificateAuthority,
 		LoginOptions:         base.LoginOptions,
+		Requests:             base.Requests,
 	}
 	if over.Targets != nil {
 		out.Targets = over.Targets
@@ -662,7 +667,11 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	if over.LoginOptions != nil {
 		out.LoginOptions = over.LoginOptions
 	}
+	if over.Requests != nil {
+		out.Requests = over.Requests
+	}
 
+	out.Sources = mergeNamedSources(base.Sources, over.Sources)
 	out.Tenants = mergeByKey(base.Tenants, over.Tenants, func(t ChildTenantSpec) string { return strings.ToLower(t.Domain) })
 	out.TenantOptions = mergeByKey(base.TenantOptions, over.TenantOptions, func(o TenantOptionSpec) string {
 		if o.Category == "" || o.Key == "" {
@@ -673,7 +682,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	out.AlarmMapping = mergeManagedList(base.AlarmMapping, over.AlarmMapping, func(m AlarmMappingSpec) string { return m.Type })
 	out.Features = mergeByKey(base.Features, over.Features, func(f FeatureSpec) string { return f.Key })
 	out.RetentionRules = mergeByKey(base.RetentionRules, over.RetentionRules, RetentionRuleSpec.Selector)
-	out.Microservices = mergeByKey(base.Microservices, over.Microservices, func(a MicroserviceSpec) string { return a.Name })
+	out.Microservices = mergeByKeyWith(base.Microservices, over.Microservices, func(a MicroserviceSpec) string { return a.Name }, mergeMicroservice)
 	out.Extensions = mergeByKey(base.Extensions, over.Extensions, func(e ExtensionSpec) string { return e.Name })
 	out.Applications = mergeByKey(base.Applications, over.Applications, func(a ApplicationSpec) string { return a.Name })
 	out.DeviceGroups = mergeByKey(base.DeviceGroups, over.DeviceGroups, func(g DeviceGroupSpec) string { return g.Name })
@@ -726,6 +735,12 @@ func concat[T any](a, b []T) []T {
 // is already in base replaces that item in place. Items with an empty key
 // are always appended.
 func mergeByKey[T any](base, over []T, key func(T) string) []T {
+	return mergeByKeyWith(base, over, key, func(_, item T) T { return item })
+}
+
+// mergeByKeyWith is mergeByKey, with an item of over whose key is already in
+// base replaced by merge(base item, over item)
+func mergeByKeyWith[T any](base, over []T, key func(T) string, merge func(T, T) T) []T {
 	out := concat(base, nil)
 	positions := make(map[string]int, len(out))
 	for i, item := range out {
@@ -736,7 +751,7 @@ func mergeByKey[T any](base, over []T, key func(T) string) []T {
 	for _, item := range over {
 		k := key(item)
 		if position, ok := positions[k]; ok && k != "" {
-			out[position] = item
+			out[position] = merge(out[position], item)
 			continue
 		}
 		if k != "" {

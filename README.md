@@ -37,6 +37,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
   - **Custom types**: any extension, with a `versionPattern` regex for custom naming schemes
 - ⚙️ **Configuration repository sync**: upload configuration files with type and device type filters
 - 🐙 **GitHub sources**: point any entry at a GitHub repository: assets are pulled from releases (`latest`, a specific tag, or `all`), with the release tag as the version fallback; `linkOnly` mode references download URLs without re-hosting binaries (the default for firmware)
+- 🌐 **HTTP sources**: download files from any http(s) server, such as Artifactory, Nexus or a staging server, with basic authentication from a named source which is declared once and shared by every entry; credentials never follow a redirect to another host
 - 📦 **Cloudsmith sources**: pull packages from Cloudsmith repositories, such as the public thin-edge.io repositories (`thinedge/tedge-release`, `thinedge/tedge-main`, `thinedge/community`), with the name, version, architecture and software type taken from the package metadata; versions are installed by the device's package manager, or link or upload the package
 - 🚀 **Deployment Manager** (private preview): declare deployments (rollout profiles) with their gate configuration, safety conditions and versions, publish drafts and roll back to an earlier version
 - 🧩 **Device profiles**: declare firmware/software/configuration bundles; binary URLs are resolved from the tenant automatically
@@ -90,38 +91,38 @@ c8y tenant-sync validate tenant.yaml
 c8y tenant-sync validate tenant.yaml --check-sources
 
 # 3. Preview, then apply
-c8y tenant-sync run -f tenant.yaml --dry
-c8y tenant-sync run -f tenant.yaml
+c8y tenant-sync run tenant.yaml --dry
+c8y tenant-sync run tenant.yaml
 ```
 
 `run` uses the active go-c8y-cli session (`init` and `validate` work offline). c8y global flags placed **before** the extension name are applied by c8y, so you can pick another session or turn on dry run for a single call:
 
 ```bash
 # Run against another session in dry run mode
-c8y --session customer1.json --dry tenant-sync run -f tenant.yaml
+c8y --session customer1.json --dry tenant-sync run tenant.yaml
 ```
 
-Flags placed after the extension name (such as `-f`, `--force`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
+Flags placed after the extension name (such as `--manifest`, `--force`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
 
 More examples:
 
 ```bash
 # Only sync specific sections
-c8y tenant-sync run -f tenant.yaml --only firmware,deviceProfiles
+c8y tenant-sync run tenant.yaml --only firmware,deviceProfiles
 
 # Merge several manifests in order (later files win; see "Composing manifests")
-c8y tenant-sync run -f base.yaml -f prod.yaml --dry
+c8y tenant-sync run base.yaml prod.yaml --dry
 
 # Replace existing version binaries (instead of skipping existing versions)
-c8y tenant-sync run -f tenant.yaml --force
+c8y tenant-sync run tenant.yaml --force
 
 # Sync multiple tenants from the same manifest (one session per tenant) ...
-c8y --session tenant-a.json tenant-sync run -f tenant.yaml
-c8y --session tenant-b.json tenant-sync run -f tenant.yaml
+c8y --session tenant-a.json tenant-sync run tenant.yaml
+c8y --session tenant-b.json tenant-sync run tenant.yaml
 
 # ... or apply to other tenants in one run from the parent tenant
 # (see "Target tenants" below)
-c8y tenant-sync run -f tenant.yaml --all-children
+c8y tenant-sync run tenant.yaml --all-children
 ```
 
 Tab completion (commands, flags, `--only` sections and manifest files) works through c8y's own completion.
@@ -155,15 +156,15 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `init [path]` | Create a new manifest (default: `tenant.yaml`) and the `packages` folder next to it, which the manifest syncs software from (skipped while empty). `--full` writes the fully annotated example instead, `--force` overwrites |
 | `validate [path]` | Validate the manifest schema (strict: unknown fields are errors). `--check-sources` also resolves local paths and GitHub releases |
 | `run [path]` | Apply the manifest to the tenant (alias: `apply`) |
-| `schema` | Generate the JSON schema for the manifest (`-o file` to write to a file) |
-| `export` | Create a manifest from the current state of the tenant (`-o file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
-| `bundle [path] -o file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
+| `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file) |
+| `export` | Create a manifest from the current state of the tenant (`--output-file file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
+| `bundle [path] --output-file file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
 
 ### Run flags
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-f`, `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin (also accepted as a positional argument), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
+| `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin; usually given as a positional argument instead (`run tenant.yaml`), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
 | `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
@@ -180,17 +181,39 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--report-format` | *(from the extension)* | Format of the `--report` files: `json` or `markdown` |
 | `--github-summary` | `true` | Inside GitHub Actions, append the Markdown report to the step summary; `--github-summary=false` turns it off. No effect elsewhere |
 | `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
+| `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
+| `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
 | `--verbose` | | Detailed logging |
 | `--debug` | | Verbose logging + HTTP request/response details |
 
 Sections are applied in a fixed order: child tenants (once, before the targets are resolved), tenant options, features, retention rules, Cumulocity CA, trusted certificates, certificate revocation lists, microservices, extensions, web applications, device groups, global roles, inventory roles, users, login options, software, firmware, configuration, SmartREST templates, device profiles, then commands. So users can be given roles created in the same run, profiles can reference repository items synced in the same run, and custom commands can build on everything the manifest declares.
+
+### Retries and timeouts
+
+Requests which fail for a short time, such as a dropped connection, a proxy restart or a tenant which is busy, are retried, so one hiccup does not fail the item:
+
+- Downloads (GitHub, Cloudsmith and http sources) and idempotent platform requests (`GET`, `PUT`, `DELETE`) are retried on connection errors, timeouts and HTTP `408`, `429` and `5xx` responses (except `501`). Requests which create something (`POST`), such as a binary upload, are never retried, since repeating them could create the item twice.
+- The wait doubles with every retry (from 1s for downloads and 2s for platform requests, up to 30s), or is what a `Retry-After` header asks for (for downloads at most 2 minutes).
+- A download which breaks off midway resumes where it stopped with a `Range` request, when the server supports ranges (`Accept-Ranges: bytes`). Otherwise the download fails and the item is reported as failed.
+
+`--retries` sets how often a request is retried (default `3`, `0` turns retries off), and `--timeout` limits each attempt of a request, including the transfer of its body. A request which runs out of time is retried like a failed one. Without `--timeout`, platform requests have no time limit and a download has 30 minutes. Set the timeout generously when the run uploads large binaries, since an upload which runs out of time fails (and is not retried).
+
+Both can also be set in the manifest; the flags win:
+
+```yaml
+requests:
+  retries: 5      # 0-10 (default 3)
+  timeout: 10m    # Go duration (default: no limit for platform requests, 30m for downloads)
+```
+
+A `requests` section of a later file replaces the one of an earlier file (see [Composing manifests](#composing-manifests)).
 
 ### Run reports
 
 `--report FILE` writes a record of the run: what changed per tenant, what failed, and the counts per action. The format comes from the file extension (`.json` or `.md`), or from `--report-format json|markdown`, which applies to all `--report` files. Repeat the flag to write both formats in one run:
 
 ```sh
-c8y tenant-sync run -f tenant.yaml --report report.json --report report.md
+c8y tenant-sync run tenant.yaml --report report.json --report report.md
 ```
 
 - The report is written in dry-run mode and also when items fail or the run is aborted (e.g. by a failing pre hook). It is not written when the run stops before syncing, e.g. for an invalid manifest.
@@ -242,7 +265,7 @@ The Markdown report has a heading with the status, the run details, a table of c
 In GitHub Actions the step summary is written automatically. Upload the JSON report as an artifact, also when the sync fails:
 
 ```yaml
-      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run -f tenant.yaml --report tenant-sync-report.json
+      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run tenant.yaml --report tenant-sync-report.json
         env:
           C8Y_BASEURL: ${{ secrets.C8Y_BASEURL }}
           C8Y_TENANT: ${{ secrets.C8Y_TENANT }}
@@ -272,7 +295,7 @@ creation_rules:
 ```bash
 sops --encrypt --in-place tenant.yaml   # encrypt (or edit it with: sops tenant.yaml)
 c8y tenant-sync validate tenant.yaml    # decrypts with your key
-c8y tenant-sync run -f tenant.yaml
+c8y tenant-sync run tenant.yaml
 ```
 
 - `sops` must be installed (or set `TENANT_SYNC_SOPS` to its path) wherever an encrypted manifest is validated or applied, including CI.
@@ -290,6 +313,7 @@ Fields which hold secrets can reference their value instead of containing it:
 |-------|------------|------------|
 | `tenantOptions[].valueFrom` | `value` | `env`, `generate` (and `application`, `device`) |
 | `users[].passwordFrom` | `password` | `env`, `generate` |
+| `sources.<name>.http.passwordFrom` | `sources.<name>.http.password` | `env`, `generate` |
 | `tenants[].adminPasswordFrom` | `adminPass` | `env`, `generate` |
 | `github.tokenFrom` (any GitHub source) | `github.token` | `env`, `generate` |
 | `loginOptions.sso.clientSecretFrom` | `loginOptions.sso.clientSecret` | `env` (the provider issues the secret, so `generate` is refused) |
@@ -348,8 +372,8 @@ tenantOptions:
 `export` reads the tenant of the active session and writes a manifest which describes it, as a starting point for managing an existing tenant, or for copying its settings to other tenants:
 
 ```bash
-c8y tenant-sync export -o tenant.yaml
-c8y tenant-sync run -f tenant.yaml --dry   # nothing to change on the same tenant
+c8y tenant-sync export --output-file tenant.yaml
+c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 ```
 
 | Section | What is exported |
@@ -388,8 +412,8 @@ Review the manifest before applying it to other tenants: tenant options can cont
 The `users` section contains personal data (user names and email addresses), so it is only exported when it is named in `--only`:
 
 ```bash
-c8y tenant-sync export --only users -o users.yaml
-c8y tenant-sync export --only deviceGroups,inventoryRoles,users -o access.yaml
+c8y tenant-sync export --only users --output-file users.yaml
+c8y tenant-sync export --only deviceGroups,inventoryRoles,users --output-file access.yaml
 ```
 
 Each user is exported with:
@@ -444,7 +468,7 @@ A JSON schema for the manifest is published at [tenant.schema.json](tenant.schem
 Manifests created with `c8y tenant-sync init` include this line already. To use a local copy instead (e.g. offline or pinned to your binary's version):
 
 ```bash
-c8y tenant-sync schema -o tenant.schema.json
+c8y tenant-sync schema --output-file tenant.schema.json
 ```
 
 ```yaml
@@ -483,7 +507,7 @@ tenantOptions:
 
 ```bash
 c8y tenant-sync validate prod.yaml   # lists the included files
-c8y tenant-sync run -f prod.yaml --dry
+c8y tenant-sync run prod.yaml --dry
 ```
 
 Rules:
@@ -493,9 +517,9 @@ Rules:
 - **Relative paths**: relative `source.path` values in an included file are resolved against the directory of that file, not the main manifest. Hooks and commands declared in an included file run from that file's directory.
 - **Merge order**: the included files are merged first, in the listed order, then the content of the including file.
   - List sections are concatenated.
-  - Entries with an identity replace an earlier entry with the same identity, at the position of the earlier entry (the later definition wins). The identities are: tenant options (`category` + `key`), alarm mappings (`type`), features (`key`), retention rules (the selector `dataType`/`fragmentType`/`type`/`source`), microservices, extensions, applications, global roles, inventory roles, device profiles and command groups (`name`) and users (`userName`). The whole entry is replaced; fields are not merged, so a global role redefined in `prod.yaml` must list all its permissions.
+  - Entries with an identity replace an earlier entry with the same identity, at the position of the earlier entry (the later definition wins). The identities are: tenant options (`category` + `key`), alarm mappings (`type`), features (`key`), retention rules (the selector `dataType`/`fragmentType`/`type`/`source`), microservices, extensions, applications, global roles, inventory roles, device profiles and command groups (`name`) and users (`userName`). The whole entry is replaced; fields are not merged, so a global role redefined in `prod.yaml` must list all its permissions. Microservices are the exception: their entries are merged field by field (the later file's fields win, and the [manifest overrides](#manifest-overrides) are merged per value, with `appendRequiredRoles` combined), so an environment file can add `manifest` to a microservice declared in a base file.
   - Entries without an identity (trusted certificates, certificate revocation lists, software, firmware, configuration and SmartREST templates, which are matched by their files at run time) are all kept and applied in order.
-  - `targets` and `certificateAuthority` of a later file replace those of earlier files.
+  - `targets`, `certificateAuthority` and `requests` of a later file replace those of earlier files.
   - `alarmMapping.mode` of a later file replaces the mode of earlier files when it sets one (a plain list sets none).
   - `hooks.pre` and `hooks.post` are concatenated, and so are the `pre` and `post` hooks of each section in `hooks.sections`.
 
@@ -503,18 +527,18 @@ Duplicates within a single file are still validation errors, so a duplicate is o
 
 #### Several manifests on the command line
 
-`run` and `validate` also accept several manifests, as repeated `-f` flags or as arguments (not both in one call):
+`run` and `validate` also accept several manifests, as arguments or as repeated `--manifest` flags (not both in one call):
 
 ```bash
-c8y tenant-sync run -f base.yaml -f prod.yaml --dry
+c8y tenant-sync run base.yaml prod.yaml --dry
 c8y tenant-sync validate base.yaml customer-a.yaml
 ```
 
-The files are merged in the given order with the same rules as `include`: each file is merged with its own includes first, and later files win. A file given twice, or already included by an earlier file, is merged once. Relative paths, hooks and commands of each file use that file's directory. The default secrets file belongs to the first manifest (`base.yaml` → `base.secrets.yaml`), and the run header lists every manifest. Repeated `-f` values are not split on commas, so file names may contain commas.
+The files are merged in the given order with the same rules as `include`: each file is merged with its own includes first, and later files win. A file given twice, or already included by an earlier file, is merged once. Relative paths, hooks and commands of each file use that file's directory. The default secrets file belongs to the first manifest (`base.yaml` → `base.secrets.yaml`), and the run header lists every manifest. Arguments and repeated `--manifest` values are not split on commas, so file names may contain commas.
 
 When to use which:
 
-- Use `include` when a manifest always needs its base, e.g. `prod.yaml` is never applied without `base/common.yaml`. The composition is then part of the reviewed file, and `run -f prod.yaml` is enough.
+- Use `include` when a manifest always needs its base, e.g. `prod.yaml` is never applied without `base/common.yaml`. The composition is then part of the reviewed file, and `run prod.yaml` is enough.
 - Use several files on the command line to combine independent manifests per call, e.g. a CI job which applies `base.yaml` with a different customer file for each tenant, or a local overlay file which is not committed.
 
 #### Remote manifests
@@ -538,7 +562,7 @@ tenantOptions:
 Rules:
 
 - **Includes**: relative include paths in a remote manifest are resolved against its URL (`base/common.yaml` next to `https://example.com/repo/tenant.yaml` is `https://example.com/repo/base/common.yaml`). A remote manifest can't include local files or glob patterns. `optional: true` skips an include which returns HTTP 404.
-- **Sources**: a remote manifest has no local directory, so `source.path` is an error. Use `url`, `github` or `cloudsmith` sources, or publish a [bundle](#bundles), which carries its files.
+- **Sources**: a remote manifest has no local directory, so `source.path` is an error. Use `url`, `github`, `http` or `cloudsmith` sources, or publish a [bundle](#bundles), which carries its files. A remote manifest can't declare [named sources](#http-sources) with credentials, but its entries can use one which a local manifest declares (`http.from`).
 - **Hooks and commands**: hooks and `commands` run shell commands on your machine, so they are errors in a remote manifest unless `--allow-remote-commands` is set. They then run from the directory of the main manifest, or the current directory when the main manifest is a URL.
 - **Same pipeline**: remote manifests are decrypted with sops and expanded like local files, so `${VAR}` references are filled from your environment. Only apply manifests from sources you trust, and pin a tag or commit in the URL so the content can't change between runs.
 - **Secrets file**: when the main manifest is a URL, the default secrets file is in the current directory and named after the URL (`.../prod.yaml` → `prod.secrets.yaml`). Use `--secrets-file` to pick another file.
@@ -549,15 +573,15 @@ Rules:
 Use `-` as the manifest to read it from stdin, for example from another tool which generates or templates the manifest:
 
 ```bash
-c8y tenant-sync run -f - --dry < tenant.yaml
-envsubst < tenant.tmpl.yaml | c8y tenant-sync run -f -
+c8y tenant-sync run - --dry < tenant.yaml
+envsubst < tenant.tmpl.yaml | c8y tenant-sync run -
 ```
 
 Rules:
 
 - **Paths**: relative include paths, `source.path` values, hooks and commands are based on the current directory.
-- **Hooks and commands**: they run like those of a local file, without `--allow-remote-commands`. stdin is your own input, so only pipe manifests you trust: `curl ... | c8y tenant-sync run -f -` skips the checks which apply to a [remote manifest](#remote-manifests).
-- **Merging**: `-` can be combined with other manifests and is merged at its position, e.g. `-f base.yaml -f -`. stdin is read once, so giving `-` twice merges it once.
+- **Hooks and commands**: they run like those of a local file, without `--allow-remote-commands`. stdin is your own input, so only pipe manifests you trust: `curl ... | c8y tenant-sync run -` skips the checks which apply to a [remote manifest](#remote-manifests).
+- **Merging**: `-` can be combined with other manifests and is merged at its position, e.g. `run base.yaml -`. stdin is read once, so giving `-` twice merges it once.
 - **Encryption**: a manifest encrypted with sops is decrypted like a file.
 - **Secrets file**: when the main manifest is `-`, the default secrets file is `tenant.secrets.yaml` in the current directory. Use `--secrets-file` to pick another file.
 - **Not for bundles**: `bundle` needs a manifest file.
@@ -569,7 +593,7 @@ A bundle is an archive (`.tar.gz`, `.tgz` or `.zip`) with a manifest and the fil
 Create a bundle with the `bundle` command:
 
 ```bash
-c8y tenant-sync bundle blueprint.yaml -o blueprint.tar.gz --add scripts
+c8y tenant-sync bundle blueprint.yaml --output-file blueprint.tar.gz --add scripts
 ```
 
 It adds the manifest, the local manifests it includes, and the files of its local sources (`source.path`), and prints the archive's SHA-256 checksum. Includes from URLs and GitHub releases stay remote. The files used by hooks and commands aren't known to the manifest, so add them with `--add` (a file or a directory, repeatable). All files must be in the manifest's directory or below it, and the default secrets file is never added. The archive is reproducible: the same files give the same checksum. A `.tenant-sync-bundle.yaml` file in the archive names the entry manifest.
@@ -578,7 +602,7 @@ To publish a bundle with each release, build it in the release workflow and uplo
 
 ```yaml
 # .github/workflows/release.yaml (on: release: types: [published])
-- run: c8y tenant-sync bundle blueprint.yaml -o blueprint-${{ github.ref_name }}.tar.gz --add scripts
+- run: c8y tenant-sync bundle blueprint.yaml --output-file blueprint-${{ github.ref_name }}.tar.gz --add scripts
 - run: gh release upload "${{ github.ref_name }}" blueprint-${{ github.ref_name }}.tar.gz
   env:
     GH_TOKEN: ${{ github.token }}
@@ -616,7 +640,7 @@ Rules:
 
 ### Sources
 
-Every repository entry (`software`, `firmware`, `configuration`) takes a `source` with exactly one of:
+Every repository entry (`software`, `firmware`, `configuration`), and every microservice, web application and extension, takes a `source` with exactly one of:
 
 ```yaml
 source:
@@ -649,11 +673,58 @@ source:
 
 ```yaml
 source:
-  # 4. Cloudsmith repository (see "Cloudsmith packages" below)
+  # 4. A file from an http(s) server, downloaded and uploaded (see "HTTP sources" below)
+  http:
+    from: staging                                # a named source under sources
+    path: my-service/1.4.0/my-service-1.4.0.zip  # relative to its baseUrl
+```
+
+```yaml
+source:
+  # 5. Cloudsmith repository (see "Cloudsmith packages" below)
   cloudsmith:
     repo: thinedge/tedge-release   # or https://broadcasts.cloudsmith.com/thinedge/tedge-release
     packages: [tedge, tedge-agent] # names or glob patterns
 ```
+
+#### HTTP sources
+
+An `http` source downloads a single file from any http(s) server, such as Artifactory, Nexus or a staging server, and uploads it like a local file. The server and its credentials are declared once under `sources`, and every entry refers to it by name:
+
+```yaml
+sources:
+  staging:
+    http:
+      baseUrl: https://artifacts.example.com/c8y/
+      username: ${RESOURCE_USER}
+      passwordFrom: {env: RESOURCE_PASSWORD}
+
+microservices:
+  - name: my-service
+    source:
+      http: {from: staging, path: my-service/1.4.0/my-service-1.4.0.zip}
+
+extensions:
+  - name: my-widget-plugin
+    source:
+      http: {from: staging, path: plugins/my-widget-plugin.zip, version: 2.1.0}
+```
+
+| Field | Description |
+|-------|-------------|
+| `from` | Name of a source under `sources`, whose `baseUrl` and credentials are used |
+| `path` | Path of the file, relative to the `baseUrl` of the source (required with `from`) |
+| `url` | Full URL of a file which needs no credentials, instead of `from` and `path` |
+| `version` | Version of the file when its filename has none |
+
+A named source has a `baseUrl` and optionally a `username` with a `password` or `passwordFrom` (see [Secret references](#secret-references)) for basic authentication.
+
+- **Exact paths.** The source names one file. There is no folder listing, so a new release means a new `path`, which is reviewed like any other change.
+- **Versions.** The version comes from the filename (`my-service-1.4.0.zip`), as for local files. `version` covers URLs without one; a version in the filename takes precedence.
+- **Credentials stay on the server.** The credentials are only sent while redirects keep the scheme, host and port of the first URL. Once a redirect leaves it (for example to a CDN or object storage), they are not sent again. A `url` source never sends credentials, and URLs with credentials in them (`https://user:pass@...`) are refused.
+- **Shared across files.** A named source can be declared in an included base file and used by the entries of every environment. A source in a later file replaces the source of the same name of an earlier one. An entry whose `from` names no source fails validation.
+- **Dry runs.** With `--dry` nothing is downloaded, and the version is read from the filename. A file which returns HTTP 404 counts as missing, so `optional: true` skips the entry.
+- **Masked.** The password is masked in the output, like all secrets.
 
 #### Cloudsmith packages
 
@@ -1087,7 +1158,7 @@ To change such subscriptions, run `c8y tenant-sync` from the owner tenant with a
 With a `source`, the microservice is also created when missing (`contextPath` defaults to the name, `key` to `<name>-application-key`) and its binary (a single zip) uploaded. The source is listed without downloading first, and the binary is uploaded when:
 
 - the microservice is new, or has no binary yet (for example after a failed upload),
-- the source version differs from the `manifest.version` of the microservice. The version comes from the filename (`my-microservice-1.2.0.zip`) or the GitHub release tag, so a scheduled run picks up new releases,
+- the source version differs from the `manifest.version` of the microservice. The version comes from the filename (`my-microservice-1.2.0.zip`), the GitHub release tag or the `version` of an [http source](#http-sources), so a scheduled run picks up new releases,
 - or `--force` is given. Without a version in the source, an existing binary is only replaced with `--force`.
 
 The source is downloaded before the microservice is created, so a failed download does not leave a microservice without a binary behind.
@@ -1106,6 +1177,119 @@ microservices:
     source:
       path: ./build/my-microservice.zip
 ```
+
+#### Manifest overrides
+
+A build ships one `cumulocity.json`, so every environment would get the same size, scaling and roles. `manifest` overrides fields of the shipped manifest: the overrides are written into a copy of the downloaded zip before the upload, so each environment can set its own values without a new build. The other files of the zip (such as the image) are copied as they are.
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    manifest:
+      requestedResources: {cpu: 500m, memory: 2Gi}
+      resources: {cpu: "2", memory: 4Gi}
+      replicas: 2
+      scale: NONE
+      appendRequiredRoles: [ROLE_SMS_ADMIN]
+      livenessProbe: {initialDelaySeconds: 300}
+```
+
+| Field | What it does |
+|-------|--------------|
+| `resources`, `requestedResources` | `cpu` and `memory` as Kubernetes quantities above zero (`500m`, `2`, `4Gi`), as a string or a number. Each value set replaces the shipped one; the others stay as shipped |
+| `replicas` | The number of instances, 1 or more |
+| `scale` | `NONE` or `AUTO` |
+| `appendRequiredRoles` | Roles (`ROLE_...`) added to the shipped `requiredRoles`, without duplicates. Roles are only added, never removed |
+| `livenessProbe`, `readinessProbe` | Timings merged into the shipped probe: `initialDelaySeconds` (0 or more), `periodSeconds`, `timeoutSeconds`, `failureThreshold` and, for `readinessProbe` only, `successThreshold` (1 or more). The check (`httpGet`, `exec` or `tcpSocket`) stays as shipped, so the shipped manifest must define the probe |
+| `description` | The description of the microservice |
+
+The other fields of the manifest, such as `version` and `isolation`, can't be overridden. A request above its limit is rejected, also when only the limit is lowered below the shipped request.
+
+With `manifest`, the version alone no longer decides. When the microservice already runs the source version, the source is downloaded and the stored manifest of the microservice is compared with the shipped manifest plus the overrides (the fields in the table above, with `requiredRoles` compared as a set). When they differ, the zip is uploaded again at the same version, so a size change needs no new release:
+
+```
+  ↻ [microservices] my-service (updated): manifest: resources, replicas differs (re-uploaded my-service-1.4.0.zip with manifest overrides)
+```
+
+Since the comparison includes the shipped manifest, removing an override reverts it on the next run: the shipped value is uploaded again. An empty `manifest: {}` reverts every override. Removing the whole `manifest` field turns the comparison off (the version decides again, and the source is no longer downloaded when the version matches), so set `manifest: {}` until the overridden microservice has been uploaded again. `--dry` plans the entry without downloading anything.
+
+Per-environment values come from [`include`](#composing-manifests): a base manifest declares the microservice and its source, and each environment's file adds `manifest`. Entries of the same microservice are merged field by field, so the environment file only lists what it changes:
+
+```yaml
+# base.yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+
+# prod.yaml
+include: [base.yaml]
+microservices:
+  - name: my-service
+    manifest:
+      resources: {cpu: "4", memory: 8Gi}
+      replicas: 3
+```
+
+#### Several variants of one microservice
+
+One zip can be deployed as several microservices, for example a small and a large variant of the same engine. Each variant is its own entry with the same `source` and its own `name` and `manifest`:
+
+```yaml
+microservices:
+  - name: my-engine-small
+    source:
+      github: {repo: acme/my-engine, assets: ["my-engine-*.zip"]}
+    manifest:
+      resources: {cpu: "1", memory: 1Gi}
+
+  - name: my-engine-large
+    contextPath: my-engine-large
+    source:
+      github: {repo: acme/my-engine, assets: ["my-engine-*.zip"]}
+    manifest:
+      resources: {cpu: "4", memory: 8Gi}
+      replicas: 2
+```
+
+A file is downloaded once per run, so the variants share one download of the zip (also when the manifest is applied to several target tenants). Each variant is compared, created and uploaded on its own, with its own manifest overrides.
+
+The variants share the context path of the shipped `cumulocity.json` unless an entry sets its own `contextPath`. The `contextPath` of an entry is used when the microservice is created, and replaces a different `contextPath` declared in the shipped manifest of the uploaded zip:
+
+```
+  ✚ [microservices] my-engine-large (created): created and uploaded my-engine-1.4.0.zip with context path my-engine-large
+```
+
+Two subscribed microservices can't share a context path, so validation rejects subscribed variants (entries with the same `source`) when more than one of them leaves `contextPath` out, and two subscribed microservices with the same `contextPath`:
+
+```
+invalid manifest:
+  - microservices "my-engine-small", "my-engine-large": variants of the same source share the context path of the shipped manifest; set a different contextPath on all but one of them
+```
+
+#### Keeping old microservice binaries
+
+Each upload adds a binary to the microservice, and the platform keeps every one of them. `keepBinaries` limits how many are kept, as for [web applications](#web-applications-from-releases-cloning-built-in-applications):
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    keepBinaries: 3                # keep the active version and the two before it
+```
+
+- With `keepBinaries: N`, the oldest binaries (by creation time) beyond N are deleted after each upload. The active binary, which after an upload is the uploaded one, is never deleted. Without it all binaries are kept.
+- The cleanup also runs when the version is already active, so lowering N or binaries left over from earlier deployments are cleaned up on the next run:
+
+```
+  ↻ [microservices] my-service (updated): version 1.4.0 already active; deleted 2 old binaries
+```
+
+- Keep at least 2 to be able to go back to the previous binary. A failed deletion fails the entry, but the other binaries are still deleted and the microservice is still subscribed.
+- `keepBinaries` requires a `source` (possibly from another file, see [`include`](#composing-manifests)). `--dry` reports the limit in the planned entry, without listing the binaries.
 
 #### Web applications from releases (cloning built-in applications)
 
@@ -1179,7 +1363,9 @@ extensions:
       github:
         repo: acme/my-widget-plugin
         assets: ["my-widget-plugin-*.zip"]
-    tags: [latest]            # tags of a newly uploaded version (default: [latest])
+    tags: [latest, stable]    # carried by the version of the source (default: [latest])
+    webSdkStableTag: true     # also tag it with e.g. 1018-stable (default: false)
+    availability: SHARED      # PRIVATE, SHARED or MARKET (default: left as it is)
 ```
 
 - The version is read from the archive filename (`my-widget-plugin-1.2.0.zip`) or the release tag without downloading. When the version is already on the extension, nothing is downloaded. Otherwise the archive is downloaded and the version in its `cumulocity.json` is used.
@@ -1189,8 +1375,17 @@ extensions:
     ✗ extensions[0]: cloud-http-proxy-ui.zip contains the extension "Cloud HTTP proxy", not "cloud-http-proxy-ui": set name to "Cloud HTTP proxy"
     ✓ extensions[0]: Cloud HTTP proxy 2.13.1 (context path sag-pkg-remote-access-cloud-http-proxy)
   ```
-- A version uploaded with the `latest` tag becomes the active version of the extension, as when you upload it in the Administration application. An extension without an active version gets its `latest` version activated on the next run.
+- `tags` are the tags which the version of the source carries, on every run. A tag on another version is moved to it, so rolling tags such as `stable` follow each new release, and a skipped upload still ends with the expected tags (see [Rolling tags and rollbacks](#rolling-tags-and-rollbacks)). Tags which are not listed are left as they are, and an empty list (`tags: []`) manages no tags.
+- `webSdkStableTag: true` adds the tag `<major>-stable`, taken from the `webSdkVersion` in the `cumulocity.json` of the version (`1018.0.42` gives `1018-stable`). It moves like the other tags. Each major version has its own tag, so `1018-stable` stays on the newest 1018 version when a 1020 version is uploaded. An entry with `webSdkStableTag` fails when the `cumulocity.json` has no `webSdkVersion`.
+- The version holding the `latest` tag is the active version of the extension, as when you upload it in the Administration application. A version which gets the `latest` tag, by an upload or a tag move, is activated. An extension without an active version gets its `latest` version activated on the next run.
 - Versions are never deleted, and `--force` does not upload a version which is already on the extension.
+- `availability` decides who can see and install the extension, as on the extension's page in the Administration application: `PRIVATE` for the tenant running the sync only, `SHARED` for its subtenants too, and `MARKET` for every tenant. It is set when the extension is created and kept in sync on every run, also when the version is already uploaded:
+
+  ```
+    ↻ [extensions] my-widget-plugin (updated): version 1.2.0 already uploaded; availability PRIVATE -> SHARED
+  ```
+
+  Without `availability`, a new extension gets the platform default (`PRIVATE`) and the availability of an existing one is left as it is, so a change made in the Administration application is kept.
 
 Install extensions into a web application with its `extensions` list. Each entry is `<name>[@<version or tag>]` (default: `latest`), or an object with `name`, `version` and `installed`:
 
@@ -1235,6 +1430,35 @@ applications:
 
 - The extensions are stored in the application `config`, which only the owner of the application can change. The application must therefore be owned by the tenant running the sync: give a built-in application such as `devicemanagement` a `source` to replace it with a tenant-owned copy. Without a source, the entry fails when the tenant owns no web application of that name.
 - The extensions are installed once per run in the tenant running the sync, also with a [targets section](#target-tenants). With `owner: target` they are installed into the copy of each target tenant instead.
+
+#### Rolling tags and rollbacks
+
+A web application installs an extension at a version or at a tag, such as `my-widget-plugin@stable`. The tag is resolved on every run, so moving a tag changes what every application installed at that tag loads after the next run. The `tags` of an `extensions` entry decide where the tags are: the version of the source carries them on every run.
+
+- When a new version is uploaded, it gets the tags, and they are taken off the previous version.
+- When the version is already on the extension, the upload is skipped, but the tags are still moved to it. A tag moved by hand in the Administration application is moved back on the next run.
+- A tag other than `latest` is taken off the other version before it is added, so no two versions hold it. `latest` is added first and only then taken off the other version, so the extension always has a `latest` version.
+
+```
+  ↻ [extensions] my-widget-plugin (updated): version 1.1.0 already uploaded; tags latest, stable added; tags latest, stable removed from 1.2.0; activated version 1.1.0
+```
+
+To roll back a bad release, pin the source to the last good release. The next run moves the tags back to it. Nothing is downloaded, since that version is still on the extension:
+
+```yaml
+extensions:
+  - name: my-widget-plugin
+    source:
+      github:
+        repo: acme/my-widget-plugin
+        release: v1.1.0          # was: latest
+        assets: ["my-widget-plugin-*.zip"]
+    tags: [latest, stable]
+```
+
+Every application installed at `latest` or `stable` then goes back to 1.1.0, in every tenant which uses the extension when it is shared. The rollback is an ordinary commit, which is reviewed and reverted like any other change. Remove the pin once the fix is released, and the tags move forward to the new version.
+
+The source must still resolve the old release. A pin to a deleted release, or to a version an HTTP source no longer serves, fails like any other source which can't be resolved.
 
 ### Device groups
 
@@ -1946,15 +2170,15 @@ targets:
 The selection can be overridden from the command line (any target flag replaces the manifest's selection entirely):
 
 ```bash
-c8y tenant-sync run -f tenant.yaml --all-children
-c8y tenant-sync run -f tenant.yaml --target t12345 --target child.example.com
-c8y tenant-sync run -f tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
+c8y tenant-sync run tenant.yaml --all-children
+c8y tenant-sync run tenant.yaml --target t12345 --target child.example.com
+c8y tenant-sync run tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
 ```
 
 The same manifest can also be run from inside one of its target tenants. A `targets` entry which is the tenant of the session (by ID or domain) is applied as the current tenant, with the session's credentials, since a tenant can only look up its child tenants. To apply a manifest to the session's tenant only, whatever its targets section selects, use `--ignore-targets`:
 
 ```bash
-c8y tenant-sync run -f tenant.yaml --ignore-targets
+c8y tenant-sync run tenant.yaml --ignore-targets
 ```
 
 Application subscriptions and feature toggles are managed directly from the parent (their APIs address the target tenant by ID). Everything else (tenant options, software/firmware/configuration repositories, device profiles, hooks) runs *inside* each target tenant and therefore needs per-tenant credentials, configured via `targets.credentials`:
@@ -1981,10 +2205,10 @@ targets:
 
 - **`auto`** combines the two: targets whose `tenants` entry has a known admin password that logs in use the `tenantAdmin` credentials, and all other targets get a service user as in the `serviceUser` mode (with the same temporary application, roles and cleanup). So one run can create a tenant with a generated password and configure it as its admin, and configure the tenant's existing siblings with service users. A target falls back to a service user, with a note in the output, when its entry has no known password (`sendPasswordResetEmail`, no `adminPass`, or a password generated in this run for a tenant which already existed) or its admin login is rejected (changed password, two-factor authentication). Targets without a `tenants` entry get a service user without a login attempt. When every target logs in as its admin, no application is created. Unlike service users, the admin credentials are the tenant's own and stay valid after the run.
 
-In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `C8Y_USERNAME`, `C8Y_PASSWORD`) are scoped to the tenant being applied:
+In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `C8Y_USERNAME`, `C8Y_PASSWORD`) are scoped to the tenant being applied, and the header of each tenant names its domain and company next to its ID:
 
 ```
-🏢 Tenant: t12345
+🏢 Tenant: t12345 (acme.eu-latest.cumulocity.com, Acme Corp)
   ✓ [microservices] t12345: cloud-remote-access (unchanged): not subscribed
   ↻ [features] t12345: mqtt-service.smartrest (updated): enabled
 ```
@@ -2024,14 +2248,14 @@ globalRoles:
 ```
 
 ```bash
-c8y tenant-sync run -f customer-a.yaml --dry   # preview, nothing is written
-c8y tenant-sync run -f customer-a.yaml
+c8y tenant-sync run customer-a.yaml --dry   # preview, nothing is written
+c8y tenant-sync run customer-a.yaml
 ```
 
 ```
   ✚ [tenants] customer-a.eu-latest.cumulocity.com (created): created: customer-a; admin password from ${generate:customer-a-admin}; subscribed: devicemanagement, cockpit
 
-🏢 Tenant: customer-a
+🏢 Tenant: customer-a (customer-a.eu-latest.cumulocity.com, Customer A)
   ✚ [tenantOptions] customer-a: onboarding/crm.reference (created)
   ✚ [globalRoles] customer-a: operators (created): assigned permissions: ROLE_INVENTORY_READ, ROLE_ALARM_READ
 
@@ -2279,7 +2503,7 @@ jobs:
           showTenant: false
           extensions: |
             reubenmiller/c8y-tenant-sync@v0.11.1
-      - run: c8y tenant-sync run -f tenant.yaml
+      - run: c8y tenant-sync run tenant.yaml
         env:
           C8Y_HOST: ${{ vars.C8Y_HOST }}
           C8Y_USER: ${{ secrets.C8Y_USER }}
@@ -2346,7 +2570,7 @@ go test ./...
 c8y extensions validate . --strict
 
 # Regenerate the manifest schema after changing the Go types
-go run . schema -o tenant.schema.json
+go run . schema --output-file tenant.schema.json
 ```
 
 ### Releasing

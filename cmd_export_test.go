@@ -361,15 +361,27 @@ func TestExportCommandWritesFile(t *testing.T) {
 	t.Setenv("C8Y_TOKEN", "")
 
 	output := filepath.Join(t.TempDir(), "exported.yaml")
-	require.NoError(t, runRoot(t, "export", "-o", output, "--only", "tenantOptions"))
+	require.NoError(t, runRoot(t, "export", "--output-file", output, "--only", "tenantOptions"))
 	loaded, err := LoadManifest(output)
 	require.NoError(t, err)
 	assert.Len(t, loaded.TenantOptions, 3)
 	assert.Empty(t, loaded.Features)
 
 	// The file is not overwritten without --force
-	assert.ErrorContains(t, runRoot(t, "export", "-o", output), "already exists")
-	assert.NoError(t, runRoot(t, "export", "-o", output, "--force", "--only", "features"))
+	assert.ErrorContains(t, runRoot(t, "export", "--output-file", output), "already exists")
+	assert.NoError(t, runRoot(t, "export", "--output-file", output, "--force", "--only", "features"))
+}
+
+// -o/--output is the output format flag in go-c8y-cli, so the file path flag
+// is --output-file only.
+func TestOutputFileFlagHasNoShorthand(t *testing.T) {
+	for _, command := range []string{"export", "bundle", "schema"} {
+		t.Run(command, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "out.yaml")
+			assert.ErrorContains(t, runRoot(t, command, "-o", output), "unknown shorthand flag: 'o'")
+			assert.ErrorContains(t, runRoot(t, command, "--output", output), "unknown flag: --output")
+		})
+	}
 }
 
 func TestExportCommandRejectsUnknownSection(t *testing.T) {

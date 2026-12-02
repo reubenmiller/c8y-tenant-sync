@@ -114,8 +114,8 @@ tenant-sync decrypts the manifest automatically (it detects the `sops` section w
 
 ```bash
 c8y tenant-sync validate tenant.yaml
-c8y tenant-sync run -f tenant.yaml --dry
-c8y tenant-sync run -f tenant.yaml
+c8y tenant-sync run tenant.yaml --dry
+c8y tenant-sync run tenant.yaml
 ```
 
 - `${VAR}` references are expanded after decryption, so both can be combined: encrypt the values you keep in git, and inject others from the environment.
@@ -156,7 +156,7 @@ creation_rules:
 
 ```bash
 sops secrets.enc.env                    # create/edit: INTEGRATION_SECRET=...
-sops exec-env secrets.enc.env 'c8y tenant-sync run -f tenant.yaml'
+sops exec-env secrets.enc.env 'c8y tenant-sync run tenant.yaml'
 ```
 
 ## Edit an encrypted file
@@ -205,9 +205,9 @@ The secrets file (`tenant.yaml` → `tenant.secrets.yaml`, or `--secrets-file`) 
 | `none` | Never encrypted. Fails if the existing secrets file is encrypted |
 
 ```bash
-c8y tenant-sync run -f tenant.yaml                            # auto
-c8y tenant-sync run -f tenant.yaml --secrets-encryption sops  # require encryption
-c8y tenant-sync run -f tenant.yaml --secrets-encryption none  # turn it off
+c8y tenant-sync run tenant.yaml                            # auto
+c8y tenant-sync run tenant.yaml --secrets-encryption sops  # require encryption
+c8y tenant-sync run tenant.yaml --secrets-encryption none  # turn it off
 ```
 
 The run reports how the file was saved:
@@ -273,7 +273,7 @@ jobs:
         run: |
           sudo curl -fsSL -o /usr/local/bin/sops https://github.com/getsops/sops/releases/download/v3.9.4/sops-v3.9.4.linux.amd64
           sudo chmod +x /usr/local/bin/sops
-      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run -f tenant.yaml --secrets-encryption sops
+      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run tenant.yaml --secrets-encryption sops
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
           C8Y_BASEURL: ${{ secrets.C8Y_BASEURL }}

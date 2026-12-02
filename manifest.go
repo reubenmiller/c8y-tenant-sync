@@ -72,6 +72,14 @@ type Manifest struct {
 	Commands          []CommandGroupSpec     `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
 	Hooks             HooksSpec              `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
 
+	// Sources are named sources which entries refer to with
+	// source.http.from
+	Sources map[string]NamedSourceSpec `yaml:"sources" json:"sources,omitempty" jsonschema:"description=Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"`
+
+	// Requests configures the retries and the timeout of the HTTP requests
+	// (overridden by --retries and --timeout)
+	Requests *RequestsSpec `yaml:"requests" json:"requests,omitempty" jsonschema:"description=Retries and timeout of the HTTP requests of a run: downloads and platform requests (the --retries and --timeout flags override them). The requests section of a later file replaces the one of an earlier file"`
+
 	// IncludedFiles are the files merged via include, relative to the
 	// manifest directory where possible (set by LoadManifestWith)
 	IncludedFiles []string `yaml:"-" json:"-"`
@@ -450,12 +458,21 @@ type MicroserviceSpec struct {
 	Subscribed *bool `yaml:"subscribed" json:"subscribed,omitempty" jsonschema:"description=Desired subscription state (defaults to true when omitted); false unsubscribes the microservice from the target tenant"`
 
 	Key         string `yaml:"key" json:"key,omitempty" jsonschema:"description=Application key used when creating the microservice from a source (defaults to <name>-application-key)"`
-	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=Context path used when creating the microservice from a source (defaults to the name)"`
+	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=Context path used when creating the microservice from a source (defaults to the name). It also replaces another contextPath declared in the cumulocity.json of the uploaded zip, so variants of one microservice (entries with the same source) can each have their own; at most one subscribed variant may leave it out"`
 
 	// Source provides the microservice binary (a single zip file). The
 	// microservice is created if missing, and the binary uploaded when the
 	// microservice has none or the source version differs (or with --force).
 	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the microservice binary (zip) comes from; must resolve to a single file. The microservice is created if missing, and the binary is uploaded when the microservice has no binary yet or the source version (from the filename or the GitHub release tag) differs from the microservice manifest.version (or on every run with --force)"`
+
+	// Manifest overrides fields of the cumulocity.json in the zip of the
+	// source. The binary is also uploaded again at the same version when the
+	// stored manifest differs from the shipped manifest plus the overrides.
+	Manifest *MicroserviceManifestSpec `yaml:"manifest" json:"manifest,omitempty" jsonschema:"description=Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides, so removing an override reverts it; an empty object reverts every override"`
+
+	// KeepBinaries limits the number of binaries (versions) kept by a
+	// microservice with a source
+	KeepBinaries int `yaml:"keepBinaries" json:"keepBinaries,omitempty" jsonschema:"description=With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run\\, but the active binary is always kept. 0 or omitted keeps all binaries,minimum=0,example=3"`
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -473,9 +490,25 @@ type ExtensionSpec struct {
 	// cumulocity.json)
 	Source Source `yaml:"source" json:"source" jsonschema:"description=Where the extension archive (zip with a cumulocity.json) comes from; must resolve to a single file. The version is read from the archive filename (e.g. my-plugin-1.2.0.zip) or the GitHub release tag without downloading, otherwise from the cumulocity.json"`
 
-	// Tags are set on a newly uploaded version (defaults to latest)
-	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"`
+	// Tags are carried by the version of the source on every run (defaults
+	// to latest): they are moved to it from other versions
+	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags which the version of the source carries (defaults to [latest]; an empty list manages no tags). Kept in sync on every run\\, also when the version is already uploaded: a tag on another version is moved to the version of the source\\, so pinning the source to an older release moves the tags back to it"`
+
+	// WebSdkStableTag adds the tag <web SDK major>-stable (e.g. 1018-stable)
+	// from the webSdkVersion in the cumulocity.json of the version
+	WebSdkStableTag bool `yaml:"webSdkStableTag" json:"webSdkStableTag,omitempty" jsonschema:"description=Also tag the version of the source with <major>-stable\\, from the webSdkVersion in its cumulocity.json (e.g. 1018.0.42 gives 1018-stable)\\, moved like the other tags"`
+
+	// Availability of the extension, set when it is created and kept in
+	// sync afterwards (left as it is when empty)
+	Availability string `yaml:"availability" json:"availability,omitempty" jsonschema:"description=Who can see and install the extension: PRIVATE for the tenant running the sync only\\, SHARED for its subtenants too\\, MARKET for every tenant. Set when the extension is created and kept in sync on every run; when not set\\, a new extension gets the platform default (PRIVATE) and the availability of an existing one is left as it is,enum=PRIVATE,enum=SHARED,enum=MARKET"`
 }
+
+// Extension availabilities
+const (
+	ExtensionAvailabilityPrivate = "PRIVATE"
+	ExtensionAvailabilityShared  = "SHARED"
+	ExtensionAvailabilityMarket  = "MARKET"
+)
 
 // ApplicationSpec subscribes a web application (by name) to the target
 // tenant, or unsubscribes it with subscribed: false. With a source, a web
@@ -943,8 +976,8 @@ func (u UserSpec) CreatesMissing() bool {
 	return !u.Absent() && u.MissingAction() == UserIfMissingCreate
 }
 
-// Source describes where artifacts come from. Exactly one of Path, URL or
-// GitHub should be set.
+// Source describes where artifacts come from. Exactly one of Path, URL,
+// GitHub, HTTP or Cloudsmith should be set.
 type Source struct {
 	// Path is a local file or directory. Directories are searched recursively
 	// using Patterns.
@@ -956,6 +989,10 @@ type Source struct {
 
 	// GitHub pulls release assets from a GitHub repository.
 	GitHub *GitHubSource `yaml:"github" json:"github,omitempty" jsonschema:"description=Pull release assets from a GitHub repository"`
+
+	// HTTP downloads a file from an http(s) server, optionally with the
+	// credentials of a named source
+	HTTP *HTTPSource `yaml:"http" json:"http,omitempty" jsonschema:"description=Download a single file from an http(s) server: a path on a named source (from) whose credentials are sent or a full url without credentials. The version comes from the filename or the version field"`
 
 	// Cloudsmith pulls packages from a Cloudsmith repository.
 	Cloudsmith *CloudsmithSource `yaml:"cloudsmith" json:"cloudsmith,omitempty" jsonschema:"description=Pull packages from a Cloudsmith repository (e.g. the public thin-edge.io repositories); the name and version and architecture come from the package metadata"`
@@ -984,7 +1021,7 @@ func (s Source) withLinkOnlyDefault(defaultValue bool) Source {
 }
 
 func (s *Source) IsSet() bool {
-	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.Cloudsmith != nil)
+	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.HTTP != nil || s.Cloudsmith != nil)
 }
 
 func (s *Source) Validate() error {
@@ -998,14 +1035,22 @@ func (s *Source) Validate() error {
 	if s.GitHub != nil {
 		count++
 	}
+	if s.HTTP != nil {
+		count++
+	}
 	if s.Cloudsmith != nil {
 		count++
 	}
 	if count == 0 {
-		return fmt.Errorf("source requires one of: path, url, github, cloudsmith")
+		return fmt.Errorf("source requires one of: path, url, github, http, cloudsmith")
 	}
 	if count > 1 {
-		return fmt.Errorf("source fields path, url, github and cloudsmith are mutually exclusive")
+		return fmt.Errorf("source fields path, url, github, http and cloudsmith are mutually exclusive")
+	}
+	if s.HTTP != nil {
+		if err := s.HTTP.validate(); err != nil {
+			return err
+		}
 	}
 	if s.Cloudsmith != nil {
 		if err := s.Cloudsmith.validate(); err != nil {
@@ -1800,9 +1845,41 @@ func loadManifests(paths []string, opts LoadOptions) (*Manifest, *manifestLoader
 		}
 		return nil, nil, err
 	}
+	if err := manifest.validateSourceRefs(); err != nil {
+		for _, dir := range loader.tempDirs {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, nil, err
+	}
+	if err := manifest.validateMerged(); err != nil {
+		for _, dir := range loader.tempDirs {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, nil, err
+	}
 	manifest.IncludedFiles = loader.files
 	manifest.tempDirs = loader.tempDirs
 	return manifest, loader, nil
+}
+
+// validateMerged checks what can only be checked once every file is merged,
+// such as a microservice whose manifest overrides and source come from
+// different files
+func (m *Manifest) validateMerged() error {
+	var errs []string
+	for _, ms := range m.Microservices {
+		if ms.Manifest != nil && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: manifest overrides require a source (they are applied to the uploaded zip)", ms.Name))
+		}
+		if ms.KeepBinaries > 0 && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: keepBinaries requires a source", ms.Name))
+		}
+	}
+	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
 }
 
 // Cleanup removes the temp directory of the bundles which were extracted
@@ -1824,6 +1901,8 @@ func (m *Manifest) Validate() error {
 	}
 
 	errs = append(errs, validateChildTenants(m.Tenants)...)
+	errs = append(errs, validateNamedSources(m.Sources)...)
+	errs = append(errs, validateRequests(m.Requests)...)
 
 	if m.CertificateAuthority != nil && m.CertificateAuthority.Enabled == nil {
 		errs = append(errs, "certificateAuthority.enabled is required")
@@ -1902,6 +1981,16 @@ func (m *Manifest) Validate() error {
 				errs = append(errs, fmt.Sprintf("microservices[%d]: %v", i, err))
 			}
 		}
+		if ms.Manifest != nil {
+			// The source may come from another file (include), so it is
+			// only required after merging (validateMerged)
+			for _, err := range ms.Manifest.Validate() {
+				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
+			}
+		}
+		if ms.KeepBinaries < 0 {
+			errs = append(errs, fmt.Sprintf("microservices[%d]: keepBinaries must not be negative", i))
+		}
 	}
 	extensionNames := map[string]bool{}
 	for i, ext := range m.Extensions {
@@ -1913,6 +2002,21 @@ func (m *Manifest) Validate() error {
 		extensionNames[ext.Name] = true
 		if err := ext.Source.Validate(); err != nil {
 			errs = append(errs, fmt.Sprintf("extensions[%d]: %v", i, err))
+		}
+		seenTags := map[string]bool{}
+		for _, tag := range ext.Tags {
+			switch {
+			case strings.TrimSpace(tag) == "":
+				errs = append(errs, fmt.Sprintf("extensions[%d]: tags must not be empty", i))
+			case seenTags[tag]:
+				errs = append(errs, fmt.Sprintf("extensions[%d]: duplicate tag %q", i, tag))
+			}
+			seenTags[tag] = true
+		}
+		switch ext.Availability {
+		case "", ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket:
+		default:
+			errs = append(errs, fmt.Sprintf("extensions[%d]: availability must be %s, %s or %s, got %q", i, ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket, ext.Availability))
 		}
 	}
 	for i, app := range m.Applications {

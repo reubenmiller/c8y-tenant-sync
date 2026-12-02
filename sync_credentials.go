@@ -228,6 +228,9 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 	if err != nil {
 		return release, fmt.Errorf("failed to create a client for the bootstrap user of credentials application %q: %w", name, err)
 	}
+	if s.Requests != nil {
+		s.Requests.ApplyTo(bootstrapClient)
+	}
 
 	users, err := fetchServiceUsers(ctx, bootstrapClient, name, targets)
 	if err != nil {

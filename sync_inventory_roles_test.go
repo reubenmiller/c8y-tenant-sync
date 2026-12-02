@@ -485,7 +485,7 @@ users:
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	assert.Contains(t, stdout, "[inventoryRoles] Site operator (created)")

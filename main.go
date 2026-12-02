@@ -47,10 +47,10 @@ The "run" command uses the active go-c8y-cli session.`,
 		Example: formatExamples(
 			example{"init", "Create a minimal tenant.yaml manifest"},
 			example{"validate tenant.yaml", "Validate a manifest without connecting to Cumulocity"},
-			example{"run -f tenant.yaml --dry", "Preview the changes the manifest would make"},
-			example{"run -f tenant.yaml --only firmware,deviceProfiles", "Apply only the firmware and device profile sections"},
-			example{"schema -o tenant.schema.json", "Write the JSON schema of the manifest to a file"},
-			example{"export -o tenant.yaml", "Create a manifest from the current state of the tenant"},
+			example{"run tenant.yaml --dry", "Preview the changes the manifest would make"},
+			example{"run tenant.yaml --only firmware,deviceProfiles", "Apply only the firmware and device profile sections"},
+			example{"schema --output-file tenant.schema.json", "Write the JSON schema of the manifest to a file"},
+			example{"export --output-file tenant.yaml", "Create a manifest from the current state of the tenant"},
 		),
 		Version:       version,
 		SilenceUsage:  true,
@@ -97,11 +97,11 @@ func configureLogging(verbose, debug bool) {
 	})))
 }
 
-// manifestPathFromArgs returns the manifest path from the -f flag or a single
+// manifestPathFromArgs returns the manifest path from the --manifest flag or a single
 // positional argument, defaulting to tenant.yaml when neither is given
 func manifestPathFromArgs(flagValue string, args []string) (string, error) {
 	if flagValue != "" && len(args) > 0 {
-		return "", fmt.Errorf("specify the manifest either with -f or as an argument, not both")
+		return "", fmt.Errorf("specify the manifest either with --manifest or as an argument, not both")
 	}
 	if flagValue != "" {
 		return flagValue, nil
@@ -117,12 +117,12 @@ func manifestPathFromArgs(flagValue string, args []string) (string, error) {
 }
 
 // manifestPathsFromArgs returns the manifest paths of run and validate: the
-// repeatable -f flag or the positional arguments (not both), defaulting to
+// repeatable --manifest flag or the positional arguments (not both), defaulting to
 // tenant.yaml. Values are not split on commas, since filenames may contain
 // them.
 func manifestPathsFromArgs(flagValues []string, args []string) ([]string, error) {
 	if len(flagValues) > 0 && len(args) > 0 {
-		return nil, fmt.Errorf("specify the manifests either with -f or as arguments, not both")
+		return nil, fmt.Errorf("specify the manifests either with --manifest or as arguments, not both")
 	}
 	paths := flagValues
 	if len(paths) == 0 {

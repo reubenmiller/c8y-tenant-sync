@@ -182,6 +182,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
 | `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
 | `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
+| `--wait` | `none` | Wait until the microservices uploaded in the run are ready: `none`, `deferred` or `blocking`; the default for entries without `wait.mode`, see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready) |
 | `--verbose` | | Detailed logging |
 | `--debug` | | Verbose logging + HTTP request/response details |
 
@@ -1288,6 +1289,46 @@ microservices:
 
 - Keep at least 2 to be able to go back to the previous binary. A failed deletion fails the entry, but the other binaries are still deleted and the microservice is still subscribed.
 - `keepBinaries` requires a `source` (possibly from another file, see [`include`](#composing-manifests)). `--dry` reports the limit in the planned entry, without listing the binaries.
+
+#### Waiting until a microservice is ready
+
+An upload is done when the request succeeds, but the microservice can take minutes to pull its image and start, and can fail its probes after that. With `wait`, the run checks that an uploaded binary starts:
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    wait:
+      mode: deferred               # or: blocking, none (default)
+      timeout: 5m                  # fail the entry when it isn't ready by then (default 5m)
+      onFailure: rollback          # or: fail (default)
+```
+
+| `wait.mode` | Behavior | Use it when |
+|-------------|----------|-------------|
+| `none` (default) | The entry is done when the upload succeeds | Readiness doesn't matter to the run |
+| `deferred` | The run carries on with the other entries and sections. The deferred microservices are checked together, after the last section (of the last target tenant), and an entry which isn't ready by its timeout fails then | Most deployments: the waits overlap with the rest of the run and with each other |
+| `blocking` | The section waits for this microservice before the next entry | Something later in the run needs it: a web application or extension which calls it, a `commands` step, or another microservice which depends on it |
+
+- A microservice is ready when its active binary is the uploaded one and each of its status objects (type `c8y_Application_<id>`, what the Status tab of the microservice in the Administration application shows) reports `Up`, with as many active instances as desired, no instances beyond those (an update still running the previous instances), and a status written after the upload. The status is checked every 5 seconds, from the tenant running the sync.
+- The outcome is added to the result of the upload:
+
+```
+  ↻ [microservices] my-service (updated): version 1.3.2 -> 1.4.0 (uploaded my-service-1.4.0.zip); ready (2/2 instances ready)
+  ✗ [microservices] my-service (failed): version 1.3.2 -> 1.4.0 (uploaded my-service-1.4.0.zip); rolled back to 1.3.2: version 1.4.0 not ready after 5m (0/2 instances ready, status Unavailable)
+```
+
+- Only a binary uploaded in this run is waited for, once it is subscribed: a microservice whose version is already active is not checked. With `--dry` nothing is uploaded, so nothing is waited for; the planned entry mentions the wait.
+- `--wait none|deferred|blocking` sets the mode for the entries without `wait.mode`, so the manifest can stay the same between a quick dev run and a careful production run. `wait` requires a `source`, and an [`include`](#composing-manifests)d file can set some of its fields and leave the others to the base file.
+
+**Rollback.** `onFailure: rollback` makes the previously active binary active again when the new one doesn't become ready in time. The entry is still reported as failed, with the version it went back to.
+
+- It needs the previous binary to be kept: `keepBinaries` (see [above](#keeping-old-microservice-binaries)) of 2 or more, or unset. `c8y tenant-sync validate` warns about `onFailure: rollback` with `keepBinaries: 1`.
+- A microservice which was new in this run has nothing to go back to: it stays in place, failed (`nothing to roll back to (no previous binary)`).
+- [Manifest overrides](#manifest-overrides) are part of the uploaded binary's manifest, so a rollback also restores the previous size and roles.
+- The rolled back microservice is not waited for again: its previous binary was known to run, and a second wait would make a failed run even slower.
+- Web applications have no readiness to check, so `wait` applies to microservices only.
 
 #### Web applications from releases (cloning built-in applications)
 

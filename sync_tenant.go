@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -190,6 +191,10 @@ type appEntry struct {
 	// source to keep (0 keeps all)
 	keepBinaries int
 
+	// wait declares how an uploaded microservice binary is waited for
+	// (nil: the default of the run)
+	wait *MicroserviceWaitSpec
+
 	// hosted is the web application entry when it has a source: it is kept
 	// as a tenant-owned copy at the version of the source
 	hosted *ApplicationSpec
@@ -207,6 +212,7 @@ func microserviceEntry(spec MicroserviceSpec) appEntry {
 		manifest:   spec.Manifest,
 
 		keepBinaries: spec.KeepBinaries,
+		wait:         spec.Wait,
 	}
 }
 
@@ -300,6 +306,9 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			if entry.subscribed && entry.hosted == nil && entry.source != nil && entry.keepBinaries > 0 {
 				detail += fmt.Sprintf("; keep the newest %d binaries", entry.keepBinaries)
 			}
+			if entry.subscribed && entry.hosted == nil && entry.source != nil {
+				detail += s.plannedWait(entry)
+			}
 			s.record(entry.section, entry.name, ActionPlanned, detail, nil)
 		}
 		return nil
@@ -372,6 +381,7 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 		}
 		if known && isSubscribed {
 			s.record(entry.section, entry.name, ActionUnchanged, "already subscribed", nil)
+			s.startWait(ctx, entry.name)
 			continue
 		}
 
@@ -391,6 +401,9 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 		} else {
 			s.record(entry.section, entry.name, ActionUpdated, "subscribed", nil)
 		}
+		// A microservice runs once it is subscribed, so an uploaded binary
+		// is waited for from here on
+		s.startWait(ctx, entry.name)
 	}
 	return nil
 }
@@ -585,6 +598,12 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		}
 	}
 
+	// The binary a rollback goes back to
+	previousID := ""
+	if exists {
+		previousID = app.Data.Get("activeVersionId").String()
+	}
+
 	if !exists {
 		appType := entry.appType
 		if appType == "" {
@@ -648,13 +667,21 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 	}
 
 	// The uploaded binary is now the active one, which is never deleted
-	deleted, err := s.deleteOldBinaries(ctx, entry, app.Data.ID(), upload.Data.Get("activeVersionId").String())
+	uploadedID := upload.Data.Get("activeVersionId").String()
+	deleted, err := s.deleteOldBinaries(ctx, entry, app.Data.ID(), uploadedID)
 	detail += deleted
 	if err != nil {
 		s.record(entry.section, entry.name, ActionFailed, detail+"; delete old binaries", err)
 	} else {
 		s.record(entry.section, entry.name, action, detail, nil)
 	}
+	s.registerWait(entry, microserviceWait{
+		appID:           app.Data.ID(),
+		binaryID:        uploadedID,
+		version:         cmp.Or(desiredVersion, files[0].Filename),
+		previousID:      previousID,
+		previousVersion: currentVersion,
+	})
 	return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
 }
 

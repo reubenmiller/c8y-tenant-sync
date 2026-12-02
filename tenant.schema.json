@@ -1515,6 +1515,10 @@
           "examples": [
             3
           ]
+        },
+        "wait": {
+          "$ref": "#/$defs/MicroserviceWaitSpec",
+          "description": "With a source: wait until an uploaded binary is active and its instances are running and ready (the default comes from --wait). Nothing is waited for when no binary is uploaded"
         }
       },
       "additionalProperties": false,
@@ -1522,6 +1526,36 @@
       "required": [
         "name"
       ]
+    },
+    "MicroserviceWaitSpec": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "deferred",
+            "blocking"
+          ],
+          "description": "none: the entry is done when the upload succeeds; deferred: checked together with the other deferred microservices after the last section; blocking: the section waits before the next entry (default: --wait, else none)"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "How long to wait before the entry fails (Go duration; default 5m)",
+          "examples": [
+            "5m"
+          ]
+        },
+        "onFailure": {
+          "type": "string",
+          "enum": [
+            "fail",
+            "rollback"
+          ],
+          "description": "fail (default) reports the entry as failed; rollback also makes the previously active binary active again"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "NamedSourceSpec": {
       "properties": {

@@ -1,12 +1,31 @@
 name: release
 
+# A release can be started in two ways:
+#   1. Run this workflow from the Actions tab (or: gh workflow run release.yml -f bump=minor).
+#      It picks the next version from the latest v* tag, tags main and publishes the release.
+#   2. Push a v* tag yourself.
 on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to increase
+        type: choice
+        options: [patch, minor, major]
+        default: minor
+      version:
+        description: Exact version to release, e.g. v1.2.3 (overrides bump)
+        type: string
+        required: false
   push:
     tags:
       - "v*"
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -26,6 +45,51 @@ jobs:
         run: |
           go build -o bin/c8y-tenant-sync .
           go run github.com/reubenmiller/go-c8y-cli/v2/cmd/c8y@latest extensions validate . --strict
+
+      # Only for manual runs: work out the next version and tag the checked out commit.
+      # The tag is created here (not by a separate workflow) because a tag pushed with
+      # GITHUB_TOKEN does not start other workflows.
+      - name: Create tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BUMP: ${{ inputs.bump }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Releases can only be made from main (got $GITHUB_REF)"
+            exit 1
+          fi
+
+          if [ -n "$VERSION" ]; then
+            next="v${VERSION#v}"
+          else
+            latest=$(git tag --list 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1)
+            latest=${latest:-v0.0.0}
+            IFS=. read -r major minor patch <<< "${latest#v}"
+            case "$BUMP" in
+              major) next="v$((major + 1)).0.0" ;;
+              minor) next="v${major}.$((minor + 1)).0" ;;
+              patch) next="v${major}.${minor}.$((patch + 1))" ;;
+            esac
+            echo "Latest release: $latest"
+          fi
+
+          if ! [[ "$next" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Not a valid version: $next"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$next" >/dev/null; then
+            echo "::error::Tag $next already exists"
+            exit 1
+          fi
+
+          echo "Releasing $next"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "Release $next"
+          git push origin "$next"
+          echo "### Released $next" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: goreleaser/goreleaser-action@v7
         with:

@@ -68,7 +68,7 @@ hooks:
 	require.Len(t, manifest.RetentionRules, 1)
 	assert.Equal(t, int64(90), manifest.RetentionRules[0].MaximumAge, "later files win")
 	require.Len(t, manifest.GlobalRoles, 1)
-	assert.Equal(t, []string{"ROLE_B"}, manifest.GlobalRoles[0].Permissions)
+	assert.Equal(t, []string{"ROLE_B"}, manifest.GlobalRoles[0].Permissions.Items)
 	require.NotNil(t, manifest.Targets, "sections the later file does not set are kept")
 	assert.True(t, manifest.Targets.AllChildren)
 
@@ -90,7 +90,7 @@ hooks:
 	manifest, err = LoadManifestsWith([]string{base, prod, base, filepath.Join(dir, "common.yaml")}, LoadOptions{})
 	require.NoError(t, err)
 	assert.Len(t, manifest.Software, 2)
-	assert.Equal(t, []string{"ROLE_B"}, manifest.GlobalRoles[0].Permissions)
+	assert.Equal(t, []string{"ROLE_B"}, manifest.GlobalRoles[0].Permissions.Items)
 
 	// Errors name the file
 	_, err = LoadManifestsWith([]string{base, filepath.Join(dir, "missing.yaml")}, LoadOptions{})

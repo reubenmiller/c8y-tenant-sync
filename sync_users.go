@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -21,9 +23,11 @@ import (
 
 // SyncGlobalRoles ensures global roles (user groups in the Cumulocity API)
 // exist with the desired description and permissions. Permission assignments
-// are additive: permissions already on the role but absent from the manifest
-// are left alone, so built-in global roles (admins, business, ...) can be
-// extended safely. A global role with state absent is deleted after the
+// are additive by default: permissions already on the role but absent from
+// the manifest are left alone, so built-in global roles (admins, business,
+// ...) can be extended safely. With permissions mode exact the permissions
+// which are not listed are removed (refused for a global role of the user
+// running the sync, so it can't lock itself out). A global role with state absent is deleted after the
 // users section (see DeleteGlobalRoles).
 func (s *Syncer) SyncGlobalRoles(ctx context.Context, specs []GlobalRoleSpec) error {
 	// Role self links are shared by all groups of the target tenant
@@ -39,9 +43,10 @@ func (s *Syncer) SyncGlobalRoles(ctx context.Context, specs []GlobalRoleSpec) er
 		}
 		if s.DryRun {
 			detail := "ensure global role"
-			if len(spec.Permissions) > 0 {
-				detail += " with permissions: " + strings.Join(spec.Permissions, ", ")
+			if spec.Permissions.Len() > 0 {
+				detail += " with permissions: " + strings.Join(spec.Permissions.Items, ", ")
 			}
+			detail += spec.Permissions.describeMode("permissions")
 			s.record(SectionGlobalRoles, spec.Name, ActionPlanned, detail, nil)
 			continue
 		}
@@ -81,31 +86,41 @@ func (s *Syncer) SyncGlobalRoles(ctx context.Context, specs []GlobalRoleSpec) er
 			}
 		}
 
-		assigned, err := s.ensureGroupRoles(ctx, groupID, action == ActionCreated, spec.Permissions, roleSelfLinks)
+		assigned, removed, err := s.ensureGroupRoles(ctx, groupID, spec.Name, action == ActionCreated, spec.Permissions, roleSelfLinks, syncUserGroups)
+		if len(assigned) > 0 {
+			details = append(details, "assigned permissions: "+strings.Join(assigned, ", "))
+		}
+		if len(removed) > 0 {
+			details = append(details, "removed permissions (not listed, mode exact): "+strings.Join(removed, ", "))
+		}
 		if err != nil {
-			s.record(SectionGlobalRoles, spec.Name, ActionFailed, "assign permissions", err)
+			s.record(SectionGlobalRoles, spec.Name, ActionFailed, strings.Join(append(details, "sync permissions"), "; "), err)
 			continue
 		}
-		if len(assigned) > 0 {
-			if action == ActionUnchanged {
-				action = ActionUpdated
-			}
-			details = append(details, "assigned permissions: "+strings.Join(assigned, ", "))
+		if (len(assigned) > 0 || len(removed) > 0) && action == ActionUnchanged {
+			action = ActionUpdated
 		}
 		s.record(SectionGlobalRoles, spec.Name, action, strings.Join(details, "; "), nil)
 	}
 	return nil
 }
 
-// ensureGroupRoles assigns the missing roles to a group and returns the names
-// of the roles actually assigned. For a freshly created group the existing
-// role lookup is skipped (it has none yet).
-func (s *Syncer) ensureGroupRoles(ctx context.Context, groupID string, created bool, roles []string, roleSelfLinks map[string]string) ([]string, error) {
-	if len(roles) == 0 {
-		return nil, nil
+// errSyncUserGlobalRolePermissions is returned when permissions mode exact
+// would remove permissions from a global role of the user running the sync
+var errSyncUserGlobalRolePermissions = errors.New("refusing to remove permissions from a global role of the user running the sync")
+
+// ensureGroupRoles assigns the missing roles to a group and, in mode exact,
+// removes the roles which are not listed. It returns the names of the roles
+// actually assigned and removed. For a freshly created group the existing
+// role lookup is skipped (it has none yet). Nothing is changed when mode
+// exact would remove a role from a group of the user running the sync.
+func (s *Syncer) ensureGroupRoles(ctx context.Context, groupID, groupName string, created bool, roles ManagedList[string], roleSelfLinks map[string]string, syncUserGroups *syncUserGroupsCache) (assigned, removed []string, err error) {
+	if roles.IsZero() {
+		return nil, nil, nil
 	}
 
-	existing := map[string]bool{}
+	// existing maps the names of the assigned roles to their IDs
+	existing := map[string]string{}
 	if !created {
 		result := s.Client.UserRoles.Groups.List(ctx, rolegroups.ListOptions{
 			GroupID:           groupID,
@@ -113,22 +128,40 @@ func (s *Syncer) ensureGroupRoles(ctx context.Context, groupID string, created b
 		})
 		for item, err := range result.Items() {
 			if err != nil {
-				return nil, fmt.Errorf("list roles: %w", err)
+				return nil, nil, fmt.Errorf("list roles: %w", err)
 			}
-			existing[item.Name()] = true
+			existing[item.Name()] = cmp.Or(item.ID(), item.Name())
 		}
 	}
 
-	var assigned []string
-	for _, roleName := range roles {
-		if existing[roleName] {
+	var unlisted []string
+	if roles.Exact() {
+		for _, name := range slices.Sorted(maps.Keys(existing)) {
+			if !slices.Contains(roles.Items, name) {
+				unlisted = append(unlisted, name)
+			}
+		}
+	}
+	if len(unlisted) > 0 {
+		member, err := syncUserGroups.contains(ctx, s, groupID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if member {
+			return nil, nil, fmt.Errorf("%w: %s belongs to %q and would lose %s; add them to the list or run the sync as another user",
+				errSyncUserGlobalRolePermissions, syncUserGroups.userName, groupName, strings.Join(unlisted, ", "))
+		}
+	}
+
+	for _, roleName := range roles.Items {
+		if _, ok := existing[roleName]; ok {
 			continue
 		}
 		selfLink, ok := roleSelfLinks[roleName]
 		if !ok {
 			role := s.Client.UserRoles.Get(ctx, userroles.GetOption{Name: roleName})
 			if role.Err != nil {
-				return nil, fmt.Errorf("role %q: %w", roleName, role.Err)
+				return assigned, removed, fmt.Errorf("role %q: %w", roleName, role.Err)
 			}
 			selfLink = role.Data.Self()
 			roleSelfLinks[roleName] = selfLink
@@ -137,21 +170,30 @@ func (s *Syncer) ensureGroupRoles(ctx context.Context, groupID string, created b
 			"role": map[string]any{"self": selfLink},
 		})
 		if result.Err != nil {
-			return nil, fmt.Errorf("role %q: %w", roleName, result.Err)
+			return assigned, removed, fmt.Errorf("role %q: %w", roleName, result.Err)
 		}
 		// A conflict means the role was already assigned
 		if result.Status != op.StatusDuplicate {
 			assigned = append(assigned, roleName)
 		}
 	}
-	return assigned, nil
+
+	for _, roleName := range unlisted {
+		result := s.Client.UserRoles.Groups.UnassignRole(ctx, rolegroups.UnassignRoleOptions{GroupID: groupID, RoleID: existing[roleName]})
+		if result.Err != nil {
+			return assigned, removed, fmt.Errorf("remove role %q: %w", roleName, result.Err)
+		}
+		removed = append(removed, roleName)
+	}
+	return assigned, removed, nil
 }
 
 // SyncUsers ensures users exist with the desired profile fields, global roles
 // and inventory roles, and deletes the users with state absent. The password
 // is only used when creating a user (existing passwords are never
-// overwritten); global roles are additive: global roles the user has but
-// which are absent from the manifest are kept. A missing user is created,
+// overwritten); global roles and inventory roles are additive (roles the
+// user has but which are absent from the manifest are kept) unless their list
+// has mode exact, which is refused for the user running the sync. A missing user is created,
 // skipped or failed as its ifMissing says, and the user running the sync is
 // never deleted.
 //
@@ -172,7 +214,7 @@ func (s *Syncer) SyncUsers(ctx context.Context, specs []UserSpec) error {
 	// Inventory roles and device groups are looked up once as well
 	inventory := &inventoryAssignmentCache{}
 	// The user running the sync is only looked up when a user is deleted or
-	// uses inventoryRolesMode exact
+	// has a list with mode exact
 	syncUser := &syncUserCache{}
 
 	for _, spec := range specs {
@@ -205,15 +247,14 @@ func plannedUserDetail(spec UserSpec) string {
 		return "delete if it exists"
 	}
 	detail := "ensure user"
-	if len(spec.GlobalRoles) > 0 {
-		detail += " with global roles: " + strings.Join(spec.GlobalRoles, ", ")
+	if spec.GlobalRoles.Len() > 0 {
+		detail += " with global roles: " + strings.Join(spec.GlobalRoles.Items, ", ")
 	}
-	if len(spec.InventoryRoles) > 0 {
-		detail += "; inventory roles: " + describeInventoryAssignments(spec.InventoryRoles)
+	detail += spec.GlobalRoles.describeMode("global roles")
+	if spec.InventoryRoles.Len() > 0 {
+		detail += "; inventory roles: " + describeInventoryAssignments(spec.InventoryRoles.Items)
 	}
-	if spec.ExactInventoryRoles() {
-		detail += "; inventoryRolesMode exact: other inventory roles are removed"
-	}
+	detail += spec.InventoryRoles.describeMode("inventory roles")
 	switch spec.MissingAction() {
 	case UserIfMissingSkip:
 		detail += "; skipped if missing"
@@ -238,6 +279,9 @@ type userPlan struct {
 	profile map[string]any
 	// globalRoles are the global roles the user is not a member of yet
 	globalRoles []string
+	// removeGlobalRoles are the global roles the user is removed from (mode
+	// exact)
+	removeGlobalRoles []userGroupRef
 	// inventory are the changes of the user's inventory roles, and
 	// inventoryErr the error of the assignments which cannot be planned
 	inventory    []inventoryAssignmentChange
@@ -287,27 +331,27 @@ func (s *Syncer) planUser(ctx context.Context, spec UserSpec, inventory *invento
 			plan.failure = "create user"
 			return plan, fmt.Errorf("an email is required to create a user: set email, or use an email address as userName")
 		}
-		plan.globalRoles = slices.Clone(spec.GlobalRoles)
+		plan.globalRoles = slices.Clone(spec.GlobalRoles.Items)
 	} else {
 		plan.exists = true
 		plan.userID = existing.Data.ID()
 		plan.userSelf = existing.Data.Self()
-		if spec.ExactInventoryRoles() {
+		if spec.GlobalRoles.Exact() || spec.InventoryRoles.Exact() {
 			// Exact mode must not revoke the access of the sync itself
 			if err := syncUser.refuse(ctx, s, plan.userID, existing.Data.UserName(), errSyncUserExact); err != nil {
-				plan.failure = "inventoryRolesMode exact"
+				plan.failure = "mode exact"
 				return plan, err
 			}
 		}
 		plan.profile = userDiff(spec, existing.Data)
-		missing, err := s.missingGlobalRoles(ctx, plan.userID, spec.GlobalRoles)
+		missing, unlisted, err := s.userGlobalRoleChanges(ctx, plan.userID, spec.GlobalRoles)
 		if err != nil {
-			plan.failure = "assign global roles"
+			plan.failure = "sync global roles"
 			return plan, err
 		}
-		plan.globalRoles = missing
+		plan.globalRoles, plan.removeGlobalRoles = missing, unlisted
 	}
-	plan.inventory, plan.inventoryErr = s.planInventoryAssignments(ctx, plan.userID, plan.exists, spec.ExactInventoryRoles(), spec.InventoryRoles, inventory)
+	plan.inventory, plan.inventoryErr = s.planInventoryAssignments(ctx, plan.userID, plan.exists, spec.InventoryRoles.Exact(), spec.InventoryRoles.Items, inventory)
 	return plan, nil
 }
 
@@ -333,8 +377,9 @@ type syncUserCache struct {
 var errSyncUser = errors.New("refusing to delete the user running the sync")
 
 // errSyncUserExact is returned when the manifest gives the user running the
-// sync inventoryRolesMode exact, which could revoke its own access
-var errSyncUserExact = errors.New("refusing to use inventoryRolesMode exact for the user running the sync")
+// sync global roles or inventory roles with mode exact, which could revoke
+// its own access
+var errSyncUserExact = errors.New("refusing to use mode exact for the global roles or inventory roles of the user running the sync")
 
 // refuse returns refusal when the user is the one running the sync (or an
 // error when that user cannot be determined)
@@ -373,6 +418,9 @@ func (s *Syncer) recordUserPlan(spec UserSpec, plan userPlan) {
 	}
 	if len(plan.globalRoles) > 0 {
 		details = append(details, "assign global roles: "+strings.Join(plan.globalRoles, ", "))
+	}
+	if len(plan.removeGlobalRoles) > 0 {
+		details = append(details, "remove global roles (not listed, mode exact): "+strings.Join(userGroupNames(plan.removeGlobalRoles), ", "))
 	}
 	for _, change := range plan.inventory {
 		details = append(details, change.describe())
@@ -433,6 +481,17 @@ func (s *Syncer) applyUserPlan(ctx context.Context, spec UserSpec, plan userPlan
 		}
 		details = append(details, "assigned global roles: "+strings.Join(assigned, ", "))
 	}
+	removed, err := s.removeUserGroups(ctx, userID, plan.removeGlobalRoles)
+	if len(removed) > 0 {
+		if action == ActionUnchanged {
+			action = ActionUpdated
+		}
+		details = append(details, "removed global roles (not listed, mode exact): "+strings.Join(removed, ", "))
+	}
+	if err != nil {
+		s.record(SectionUsers, spec.Username, ActionFailed, strings.Join(append(details, "remove global roles"), "; "), err)
+		return
+	}
 
 	inventoryChanges, err := s.applyInventoryAssignments(ctx, userID, plan.inventory)
 	if len(inventoryChanges) > 0 {
@@ -448,30 +507,66 @@ func (s *Syncer) applyUserPlan(ctx context.Context, spec UserSpec, plan userPlan
 	s.record(SectionUsers, spec.Username, action, strings.Join(details, "; "), nil)
 }
 
-// missingGlobalRoles returns the global roles of the manifest which the
-// existing user is not a member of
-func (s *Syncer) missingGlobalRoles(ctx context.Context, userID string, groups []string) ([]string, error) {
-	if len(groups) == 0 {
-		return nil, nil
+// userGroupRef is a global role (user group) of a user
+type userGroupRef struct {
+	name, id string
+}
+
+// userGroupNames returns the names of the global roles
+func userGroupNames(groups []userGroupRef) []string {
+	names := make([]string, len(groups))
+	for i, group := range groups {
+		names[i] = group.name
 	}
-	member := map[string]bool{}
+	return names
+}
+
+// userGlobalRoleChanges compares the global roles of the manifest with the
+// existing user: missing are the listed global roles the user is not a member
+// of; unlisted (mode exact only) are the global roles the user is a member of
+// but which are not listed
+func (s *Syncer) userGlobalRoleChanges(ctx context.Context, userID string, groups ManagedList[string]) (missing []string, unlisted []userGroupRef, err error) {
+	if groups.IsZero() {
+		return nil, nil, nil
+	}
+	member := map[string]string{}
 	result := s.readClient().Users.ListGroupsWithUser(ctx, users.ListGroupsOptions{
 		UserID:            userID,
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
 	for item, err := range result.Items() {
 		if err != nil {
-			return nil, fmt.Errorf("list group memberships: %w", err)
+			return nil, nil, fmt.Errorf("list group memberships: %w", err)
 		}
-		member[item.Name()] = true
+		member[item.Name()] = item.ID()
 	}
-	var missing []string
-	for _, groupName := range groups {
-		if !member[groupName] && !slices.Contains(missing, groupName) {
+	for _, groupName := range groups.Items {
+		if _, ok := member[groupName]; !ok && !slices.Contains(missing, groupName) {
 			missing = append(missing, groupName)
 		}
 	}
-	return missing, nil
+	if groups.Exact() {
+		for _, groupName := range slices.Sorted(maps.Keys(member)) {
+			if !slices.Contains(groups.Items, groupName) {
+				unlisted = append(unlisted, userGroupRef{name: groupName, id: member[groupName]})
+			}
+		}
+	}
+	return missing, unlisted, nil
+}
+
+// removeUserGroups removes the user from the global roles and returns the
+// names of the global roles the user was removed from
+func (s *Syncer) removeUserGroups(ctx context.Context, userID string, groups []userGroupRef) ([]string, error) {
+	var removed []string
+	for _, group := range groups {
+		result := s.Client.UserGroups.Users.UnassignUser(ctx, groupusers.UnassignUserOptions{GroupID: group.id, UserID: userID})
+		if result.Err != nil {
+			return removed, fmt.Errorf("group %q: %w", group.name, result.Err)
+		}
+		removed = append(removed, group.name)
+	}
+	return removed, nil
 }
 
 // assignUserGroups assigns the user to the groups and returns the names of

@@ -254,7 +254,7 @@ func (s *Syncer) SyncApplicationsIn(ctx, baseCtx context.Context, specs []Applic
 		return err
 	}
 	for _, spec := range shared {
-		if len(spec.Extensions) > 0 {
+		if !spec.Extensions.IsZero() {
 			s.syncApplicationExtensions(baseCtx, spec)
 		}
 	}

@@ -91,7 +91,7 @@ tenantOptions:
 # MAJOR, MINOR, WARNING or NONE (drop the alarm); without a description the
 # alarm keeps its text. Alarm types not listed keep their mapping;
 # state: absent deletes the mapping of a type. To also delete the mappings
-# of alarm types which are not listed, use {mode: exact, mappings: [...]}.
+# of alarm types which are not listed, use {mode: exact, items: [...]}.
 alarmMapping:
   - type: c8y_NoisyAlarm
     severity: NONE
@@ -198,8 +198,9 @@ applications:
     # Delete the oldest binaries after an upload so only the latest 3 remain
     # (the active binary is always kept)
     keepBinaries: 3
-    # Install UI extensions into the tenant-owned copy (additive: extensions
-    # installed by hand are kept). "<name>[@<version or tag>]" defaults to
+    # Install UI extensions into the tenant-owned copy (a plain list is
+    # additive: extensions installed by hand are kept; use {mode: exact,
+    # items: [...]} to remove them). "<name>[@<version or tag>]" defaults to
     # the latest version; installed: false removes an extension.
     extensions:
       - my-widget-plugin
@@ -245,17 +246,24 @@ smartGroups:
     state: absent
 
 # Create global roles (user groups in the Cumulocity API) with permissions
-# assigned. Permission assignments are additive: permissions already on a
+# assigned. A plain permissions list is additive: permissions already on a
 # global role but absent from the manifest are kept, so built-in global roles
-# can be extended safely. state: absent deletes a global role after the users
-# section (never a built-in one or one of the user running the sync).
+# can be extended safely. {mode: exact, items: [...]} makes the list the
+# complete set, so removing a permission from the manifest removes it from
+# the role (not allowed for built-in global roles). state: absent deletes a
+# global role after the users section (never a built-in one or one of the
+# user running the sync).
 globalRoles:
   - name: operators
     description: Read-only access for the operations team
     permissions:
-      - ROLE_INVENTORY_READ
-      - ROLE_ALARM_READ
-      - ROLE_EVENT_READ
+      mode: exact # additive (default) or exact
+      items:
+        - ROLE_INVENTORY_READ
+        - ROLE_ALARM_READ
+        - ROLE_EVENT_READ
+  - name: admins # built-in: only extended
+    permissions: [ROLE_SMARTGROUP_ADMIN]
   - name: contractors
     state: absent
 
@@ -283,8 +291,9 @@ inventoryRoles:
     state: absent
 
 # Create users and give them global roles and inventory roles. The password is
-# only used when creating a user (never updated afterwards); roles are
-# additive by default (see inventoryRolesMode: exact below).
+# only used when creating a user (never updated afterwards). globalRoles and
+# inventoryRoles are additive as plain lists (roles not listed are kept); use
+# {mode: exact, items: [...]} to remove the roles which are not listed.
 users:
   # The userName defaults to the email (and the email to an email-like
   # userName when the user is created)
@@ -321,10 +330,11 @@ users:
   # (not allowed for the user running the sync)
   - email: paris-ops@example.com
     sendPasswordResetEmail: true
-    inventoryRolesMode: exact # additive (default) or exact
     inventoryRoles:
-      - group: Europe/Plant Paris
-        roles: [Restart only]
+      mode: exact # additive (default) or exact
+      items:
+        - group: Europe/Plant Paris
+          roles: [Restart only]
 
   - userName: old-account@example.com
     enabled: false # keep the account but disable it
@@ -513,7 +523,7 @@ smartrestTemplates:
 # differ.
 digitalTwin:
   managedBy: tenant-sync # tag added to every definition the sync writes
-  # prune: true          # delete definitions tagged managedBy which are no longer declared
+  # mode: exact          # delete definitions tagged managedBy which are no longer declared
   propertyDefinitions:
     # Definition files (JSON/YAML as returned by the DTM API)
     - source:

@@ -35,14 +35,14 @@ func TestExtensionReferenceWarnings(t *testing.T) {
 	notInstalled := false
 	m := &Manifest{
 		Extensions: []ExtensionSpec{{Name: "Cloud HTTP proxy"}},
-		Applications: []ApplicationSpec{{Name: "devicemanagement", Extensions: []ApplicationExtensionSpec{
+		Applications: []ApplicationSpec{{Name: "devicemanagement", Extensions: AdditiveList([]ApplicationExtensionSpec{
 			{Name: "Cloud HTTP proxy"},                           // declared
 			{Name: "cloud http PROXY"},                           // declared, other case
 			{Name: "Cloud HTTP Proxi"},                           // typo
 			{Name: "datahub-plugin"},                             // not declared, nothing close
 			{Name: "Cloud HTTP Proxi", Installed: &notInstalled}, // removals are not checked
 			{Name: "sag-pkg-remote-access-cloud-http-proxy"},     // context path, unknown offline
-		}}},
+		}...)}},
 	}
 
 	warnings := m.ExtensionReferenceWarnings(nil)
@@ -106,11 +106,11 @@ func TestApplicationExtensionsMatchIgnoringCaseAndSuggestNames(t *testing.T) {
 	notInstalled := false
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name: "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{
+		Extensions: AdditiveList([]ApplicationExtensionSpec{
 			{Name: "cloud http PROXY"},               // other case
 			{Name: "Cloud HTTP Proxi"},               // typo
 			{Name: "gone", Installed: &notInstalled}, // no longer exists, removed by its context path
-		},
+		}...),
 	})
 
 	results := resultsByItem(s)

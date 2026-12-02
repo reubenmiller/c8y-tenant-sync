@@ -406,13 +406,13 @@ type inventoryAssignmentChange struct {
 	currentRoles []int64
 	// add are the roles to add
 	add []inventoryRoleRef
-	// remove are the roles to remove (inventoryRolesMode exact only)
+	// remove are the roles to remove (mode exact only)
 	remove []inventoryRoleRef
 	// unlisted is set for an assignment on a group which is not in the
-	// manifest: it is deleted (inventoryRolesMode exact only)
+	// manifest: it is deleted (mode exact only)
 	unlisted bool
 	// duplicates are the IDs of the user's other assignments on the same
-	// group: they are merged into the first one (inventoryRolesMode exact
+	// group: they are merged into the first one (mode exact
 	// only)
 	duplicates []int64
 }

@@ -173,7 +173,7 @@ func TestExportAllSections(t *testing.T) {
 		{Type: "bar", Severity: "MAJOR"},
 		{Type: "foo1", Severity: "MINOR", Description: "Some foo1 mapping"},
 		{Type: "foo2", Severity: "NONE", Description: "example 2"},
-	}, manifest.AlarmMapping.Mappings)
+	}, manifest.AlarmMapping.Items)
 
 	// Only the toggles set for the tenant
 	assert.Equal(t, []FeatureSpec{

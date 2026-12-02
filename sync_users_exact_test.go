@@ -55,31 +55,37 @@ func fakeExactTenant(t *testing.T) *fakeC8y {
 // exactSpec gives berlin-ops Site operator on Plant Berlin and Reader on
 // Plant Paris, as its full inventory access
 var exactSpec = UserSpec{
-	Username:           "berlin-ops@example.com",
-	InventoryRolesMode: UserInventoryRolesExact,
-	InventoryRoles: []InventoryAssignmentSpec{
+	Username: "berlin-ops@example.com",
+	InventoryRoles: ExactList([]InventoryAssignmentSpec{
 		{Group: "Plant Berlin", Roles: []string{"Site operator"}},
 		{Group: "Plant Paris", Roles: []string{"Reader"}},
-	},
+	}...),
 }
 
 func TestLoadManifestInventoryRolesMode(t *testing.T) {
 	manifest, err := LoadManifest(writeManifest(t, `
 users:
   - email: berlin-ops@example.com
-    inventoryRolesMode: exact
+    inventoryRoles:
+      mode: exact
+      items:
+        - group: Plant Berlin
+          roles: [Site operator]
+  - email: paris-ops@example.com
+    inventoryRoles:
+      mode: additive
+      items: []
+  - email: other@example.com
     inventoryRoles:
       - group: Plant Berlin
-        roles: [Site operator]
-  - email: paris-ops@example.com
-    inventoryRolesMode: additive
-  - email: other@example.com
+        roles: [Reader]
 `))
 	require.NoError(t, err)
 	require.Len(t, manifest.Users, 3)
-	assert.True(t, manifest.Users[0].ExactInventoryRoles())
-	assert.False(t, manifest.Users[1].ExactInventoryRoles())
-	assert.False(t, manifest.Users[2].ExactInventoryRoles(), "additive is the default")
+	assert.True(t, manifest.Users[0].InventoryRoles.Exact())
+	assert.Equal(t, []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}, manifest.Users[0].InventoryRoles.Items)
+	assert.False(t, manifest.Users[1].InventoryRoles.Exact())
+	assert.False(t, manifest.Users[2].InventoryRoles.Exact(), "a plain list is additive")
 }
 
 func TestValidateInventoryRolesMode(t *testing.T) {
@@ -88,7 +94,9 @@ func TestValidateInventoryRolesMode(t *testing.T) {
 		content  string
 		expected string
 	}{
-		{"unknown mode", "users:\n  - userName: a\n    inventoryRolesMode: replace\n", `users[0]: unknown inventoryRolesMode "replace": supported values are additive, exact`},
+		{"unknown mode", "users:\n  - userName: a\n    inventoryRoles:\n      mode: replace\n", `users[0].inventoryRoles.mode: unknown mode "replace": supported values are additive, exact`},
+		{"old field", "users:\n  - userName: a\n    inventoryRolesMode: exact\n", "field inventoryRolesMode not found"},
+		{"item path of the object form", "users:\n  - userName: a\n    inventoryRoles:\n      mode: exact\n      items:\n        - group: Plant Berlin\n", "users[0].inventoryRoles.items[0]: at least one role is required"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -100,29 +108,39 @@ func TestValidateInventoryRolesMode(t *testing.T) {
 
 func TestSchemaInventoryRolesMode(t *testing.T) {
 	schema := compileSchema(t)
-	assert.NoError(t, validateYAML(t, schema, []byte("users:\n  - userName: a\n    inventoryRolesMode: exact\n  - userName: b\n    inventoryRolesMode: additive\n")))
-	assert.Error(t, validateYAML(t, schema, []byte("users:\n  - userName: a\n    inventoryRolesMode: replace\n")))
+	assert.NoError(t, validateYAML(t, schema, []byte("users:\n  - userName: a\n    inventoryRoles:\n      mode: exact\n  - userName: b\n    inventoryRoles: []\n")))
+	assert.Error(t, validateYAML(t, schema, []byte("users:\n  - userName: a\n    inventoryRoles:\n      mode: replace\n")))
+	assert.Error(t, validateYAML(t, schema, []byte("users:\n  - userName: a\n    inventoryRolesMode: exact\n")))
 }
 
-func TestUserWarningsExactWithoutInventoryRoles(t *testing.T) {
+func TestUserWarningsExactWithoutItems(t *testing.T) {
 	manifest, err := LoadManifest(writeManifest(t, `
+globalRoles:
+  - name: empty
+    permissions: {mode: exact}
 users:
   - userName: a
-    inventoryRolesMode: exact
+    inventoryRoles: {mode: exact}
   - userName: b
-    inventoryRolesMode: exact
-    inventoryRoles: []
+    inventoryRoles: {mode: exact, items: []}
+    globalRoles: {mode: exact}
   - userName: c
-    inventoryRolesMode: exact
     inventoryRoles:
-      - group: Plant Berlin
-        roles: [Reader]
+      mode: exact
+      items:
+        - group: Plant Berlin
+          roles: [Reader]
   - userName: d
+  - userName: e
+    state: absent
+    globalRoles: {mode: exact}
 `))
-	require.NoError(t, err, "an empty exact user is valid, but warned about")
+	require.NoError(t, err, "an empty exact list is valid, but warned about")
 	assert.Equal(t, []string{
-		`users[0]: inventoryRolesMode exact without inventoryRoles removes all inventory roles of "a"`,
-		`users[1]: inventoryRolesMode exact without inventoryRoles removes all inventory roles of "b"`,
+		`users[0].inventoryRoles: mode exact without items removes all inventory roles of "a"`,
+		`users[1].inventoryRoles: mode exact without items removes all inventory roles of "b"`,
+		`users[1].globalRoles: mode exact without items removes "b" from all global roles`,
+		`globalRoles[0].permissions: mode exact without items removes all permissions of "empty"`,
 	}, manifest.UserWarnings())
 }
 
@@ -175,7 +193,7 @@ func TestSyncUsersAdditiveKeepsOtherRoles(t *testing.T) {
 	f := fakeExactTenant(t)
 	s := newFakeSyncer(t, f)
 	spec := exactSpec
-	spec.InventoryRolesMode = ""
+	spec.InventoryRoles.Mode = ""
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{spec}))
 
@@ -196,9 +214,8 @@ func TestSyncUsersExactUnchanged(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
-		Username:           "berlin-ops@example.com",
-		InventoryRolesMode: UserInventoryRolesExact,
-		InventoryRoles:     []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}},
+		Username:       "berlin-ops@example.com",
+		InventoryRoles: ExactList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -213,8 +230,8 @@ func TestSyncUsersExactWithoutInventoryRolesRemovesAll(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
-		Username:           "berlin-ops@example.com",
-		InventoryRolesMode: UserInventoryRolesExact,
+		Username:       "berlin-ops@example.com",
+		InventoryRoles: ExactList[InventoryAssignmentSpec](),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -233,12 +250,11 @@ func TestSyncUsersExactUnresolvedGroupKeepsUnlisted(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
-		Username:           "berlin-ops@example.com",
-		InventoryRolesMode: UserInventoryRolesExact,
-		InventoryRoles: []InventoryAssignmentSpec{
+		Username: "berlin-ops@example.com",
+		InventoryRoles: ExactList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator", "Reader"}},
 			{Group: "Plant Rome", Roles: []string{"Reader"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -278,7 +294,7 @@ func TestSyncUsersExactRefusedForSyncUser(t *testing.T) {
 
 			r := resultFor(t, s, SectionUsers)
 			assert.Equal(t, ActionFailed, r.Action)
-			assert.Equal(t, "inventoryRolesMode exact", r.Detail)
+			assert.Equal(t, "mode exact", r.Detail)
 			assert.ErrorIs(t, r.Err, errSyncUserExact)
 		})
 	}
@@ -296,8 +312,8 @@ func TestSyncUsersExactNewUser(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{
-		{Username: "new-hire@example.com", InventoryRolesMode: UserInventoryRolesExact, InventoryRoles: []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}},
-		{Username: "other@example.com", InventoryRolesMode: UserInventoryRolesExact},
+		{Username: "new-hire@example.com", InventoryRoles: ExactList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...)},
+		{Username: "other@example.com", InventoryRoles: ExactList[InventoryAssignmentSpec]()},
 	}))
 
 	results := resultsFor(s, SectionUsers)
@@ -321,9 +337,8 @@ func TestSyncUsersExactDryRunRevokesDeletedRoles(t *testing.T) {
 
 	require.NoError(t, s.SyncInventoryRoles(context.Background(), []InventoryRoleSpec{{Name: "Legacy viewer", State: InventoryRoleStateAbsent}}))
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
-		Username:           "berlin-ops@example.com",
-		InventoryRolesMode: UserInventoryRolesExact,
-		InventoryRoles:     []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}},
+		Username:       "berlin-ops@example.com",
+		InventoryRoles: ExactList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -340,7 +355,7 @@ func TestSyncUsersExactDryRunWithoutSession(t *testing.T) {
 	r := resultFor(t, s, SectionUsers)
 	assert.Equal(t, ActionPlanned, r.Action)
 	assert.Equal(t, "ensure user; inventory roles: Site operator on Plant Berlin; Reader on Plant Paris; "+
-		"inventoryRolesMode exact: other inventory roles are removed", r.Detail)
+		"mode exact: inventory roles which are not listed are removed", r.Detail)
 }
 
 func TestSyncUsersExactSameGroupMerged(t *testing.T) {
@@ -358,12 +373,11 @@ func TestSyncUsersExactSameGroupMerged(t *testing.T) {
 	// Both entries resolve to group 100: together they declare the roles
 	// the user already has, so nothing is revoked
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
-		Username:           "berlin-ops@example.com",
-		InventoryRolesMode: UserInventoryRolesExact,
-		InventoryRoles: []InventoryAssignmentSpec{
+		Username: "berlin-ops@example.com",
+		InventoryRoles: ExactList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator"}},
 			{Group: "Europe/Plant Berlin", Roles: []string{"Reader"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)

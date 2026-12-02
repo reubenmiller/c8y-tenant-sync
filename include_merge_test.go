@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestMergeManifestsKeepsEverySection guards against new manifest sections
@@ -35,14 +36,22 @@ func TestMergeManifestsKeepsEverySection(t *testing.T) {
 					value.Set(reflect.MakeSlice(field.Type, 1, 1))
 				case reflect.Pointer:
 					value.Set(reflect.New(field.Type.Elem()))
+				case reflect.Struct:
+					// A ManagedList: its items
+					items := value.FieldByName("Items")
+					require.True(t, items.IsValid(), "unhandled manifest struct field %s: add it to mergeManifests and this test", field.Name)
+					items.Set(reflect.MakeSlice(items.Type(), 1, 1))
 				default:
 					t.Fatalf("unhandled manifest field kind %s: add it to mergeManifests and this test", field.Type.Kind())
 				}
 
 				merged := reflect.ValueOf(mergeManifests(base, over)).Elem().Field(i)
-				if field.Type.Kind() == reflect.Slice {
+				switch field.Type.Kind() {
+				case reflect.Slice:
 					assert.Equal(t, 1, merged.Len(), "%s is dropped by mergeManifests (from the later file: %v)", field.Name, fromOver)
-				} else {
+				case reflect.Struct:
+					assert.Equal(t, 1, merged.FieldByName("Items").Len(), "%s is dropped by mergeManifests (from the later file: %v)", field.Name, fromOver)
+				default:
 					assert.False(t, merged.IsNil(), "%s is dropped by mergeManifests (from the later file: %v)", field.Name, fromOver)
 				}
 			}

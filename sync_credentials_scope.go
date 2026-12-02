@@ -22,7 +22,7 @@ import (
 var sectionDeclared = map[string]func(m *Manifest) bool{
 	SectionTenants:                func(m *Manifest) bool { return len(m.Tenants) > 0 },
 	SectionTenantOptions:          func(m *Manifest) bool { return len(m.TenantOptions) > 0 },
-	SectionAlarmMapping:           func(m *Manifest) bool { return m.AlarmMapping != nil },
+	SectionAlarmMapping:           func(m *Manifest) bool { return !m.AlarmMapping.IsZero() },
 	SectionFeatures:               func(m *Manifest) bool { return len(m.Features) > 0 },
 	SectionRetentionRules:         func(m *Manifest) bool { return len(m.RetentionRules) > 0 },
 	SectionCertificateAuthority:   func(m *Manifest) bool { return m.CertificateAuthority != nil },

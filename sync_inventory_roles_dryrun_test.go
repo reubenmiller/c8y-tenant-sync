@@ -144,10 +144,10 @@ func TestSyncUsersDryRunInventoryRoles(t *testing.T) {
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username: "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Reader", "Site operator"}},
 			{Group: "Plant Paris", Roles: []string{"Reader"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -166,7 +166,7 @@ func TestSyncUsersDryRunInventoryRolesUnchanged(t *testing.T) {
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:       "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}},
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -183,8 +183,8 @@ func TestSyncUsersDryRunNewUser(t *testing.T) {
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:       "new-hire@example.com",
-		GlobalRoles:    []string{"operators"},
-		InventoryRoles: []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}},
+		GlobalRoles:    AdditiveList([]string{"operators"}...),
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -218,7 +218,7 @@ func TestSyncUsersDryRunProfileAndGlobalRoles(t *testing.T) {
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:    "berlin-ops@example.com",
 		FirstName:   "Berlin",
-		GlobalRoles: []string{"operators", "readers"},
+		GlobalRoles: AdditiveList([]string{"operators", "readers"}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -245,10 +245,10 @@ func TestSyncUsersDryRunPendingRoleAndGroup(t *testing.T) {
 	}))
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username: "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator", "Restart only"}},
 			{Group: "Europe/Plant Paris", Roles: []string{"Restart only"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -268,11 +268,11 @@ func TestSyncUsersDryRunInventoryRoleNotFound(t *testing.T) {
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username: "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator"}},
 			{Group: "Plant Paris", Roles: []string{"Unknown role"}},
 			{Group: "Plant Rome", Roles: []string{"Site operator"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -317,7 +317,7 @@ func TestSyncUsersAssignsMissingGlobalRoles(t *testing.T) {
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:    "berlin-ops@example.com",
-		GlobalRoles: []string{"operators", "readers"},
+		GlobalRoles: AdditiveList([]string{"operators", "readers"}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)

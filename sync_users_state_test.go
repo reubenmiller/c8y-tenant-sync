@@ -82,7 +82,7 @@ func TestValidateUserStateAndIfMissing(t *testing.T) {
 
 	// An absent user may keep its other fields (they are ignored), so
 	// switching between the states is a one-line change
-	manifest, err := LoadManifest(writeManifest(t, "users:\n  - userName: a\n    state: absent\n    ifMissing: skip\n    email: a@example.com\n    firstName: A\n    enabled: false\n    password: secret\n    sendPasswordResetEmail: true\n    globalRoles: [ops]\n    inventoryRoles: [{group: g, roles: [r]}]\n    inventoryRolesMode: exact\n  - email: b@example.com\n    state: absent\n"))
+	manifest, err := LoadManifest(writeManifest(t, "users:\n  - userName: a\n    state: absent\n    ifMissing: skip\n    email: a@example.com\n    firstName: A\n    enabled: false\n    password: secret\n    sendPasswordResetEmail: true\n    globalRoles: {mode: exact}\n    inventoryRoles: {mode: exact}\n  - email: b@example.com\n    state: absent\n"))
 	require.NoError(t, err)
 	assert.True(t, manifest.Users[0].Absent())
 	assert.Equal(t, "b@example.com", manifest.Users[1].Username, "the email is the user name")
@@ -110,7 +110,7 @@ func TestSyncUserIfMissingSkip(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{
-		{Username: "jdoe", IfMissing: UserIfMissingSkip, GlobalRoles: []string{"operators"}},
+		{Username: "jdoe", IfMissing: UserIfMissingSkip, GlobalRoles: AdditiveList([]string{"operators"}...)},
 		{Username: "berlin-ops@example.com", IfMissing: UserIfMissingSkip, FirstName: "Berlin"},
 	}))
 
@@ -260,7 +260,7 @@ func TestSyncUserStateDryRunWithoutSession(t *testing.T) {
 	s := &Syncer{DryRun: true}
 
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{
-		{Username: "jdoe", IfMissing: UserIfMissingSkip, GlobalRoles: []string{"operators"}},
+		{Username: "jdoe", IfMissing: UserIfMissingSkip, GlobalRoles: AdditiveList([]string{"operators"}...)},
 		{Username: "svc", IfMissing: UserIfMissingFail},
 		{Username: "old", State: UserStateAbsent},
 	}))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -348,7 +349,7 @@ type pendingExtension struct {
 
 // syncApplicationExtensions installs, upgrades or removes the extensions of
 // a web application (its config.remotes). Installed extensions which are not
-// listed are kept. Only an application owned by the tenant running the sync
+// listed are kept, or removed when the list has mode exact. Only an application owned by the tenant running the sync
 // can be changed, so the work happens once per run.
 func (s *Syncer) syncApplicationExtensions(ctx context.Context, spec ApplicationSpec) {
 	s.syncOwnedApplicationExtensions(ctx, spec, "", spec.Name)
@@ -367,21 +368,29 @@ func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec Applic
 	s.appExtensionsDone[doneKey] = true
 
 	item := func(ext ApplicationExtensionSpec) string { return spec.Name + "/" + ext.Name }
+	// unlistedItem reports the extensions which are not listed (mode exact)
+	unlistedItem := spec.Name + "/extensions"
 
 	if s.DryRun {
-		for _, ext := range spec.Extensions {
+		for _, ext := range spec.Extensions.Items {
 			detail := "install " + ext.VersionOrLatest()
 			if !ext.IsInstalled() {
 				detail = "remove"
 			}
 			s.record(SectionApplications, item(ext), ActionPlanned, detail, nil)
 		}
+		if spec.Extensions.Exact() {
+			s.record(SectionApplications, unlistedItem, ActionPlanned, "remove the installed extensions which are not listed (mode exact)", nil)
+		}
 		return
 	}
 
 	failAll := func(detail string, err error) {
-		for _, ext := range spec.Extensions {
+		for _, ext := range spec.Extensions.Items {
 			s.record(SectionApplications, item(ext), ActionFailed, detail, err)
+		}
+		if spec.Extensions.Exact() && spec.Extensions.Len() == 0 {
+			s.record(SectionApplications, unlistedItem, ActionFailed, detail, err)
 		}
 	}
 
@@ -404,7 +413,7 @@ func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec Applic
 	if own == nil {
 		if spec.Source != nil {
 			// The deployment failed and was already reported
-			for _, ext := range spec.Extensions {
+			for _, ext := range spec.Extensions.Items {
 				s.record(SectionApplications, item(ext), ActionSkipped, "the web application was not deployed", nil)
 			}
 			return
@@ -426,15 +435,22 @@ func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec Applic
 	install := map[string]any{}
 	var remove []string
 	var pending []pendingExtension
-	for _, ext := range spec.Extensions {
+	// listed are the context paths of the listed extensions; unresolved is
+	// set when a listed extension could not be matched, so mode exact can't
+	// tell which installed extensions are not listed
+	listed := map[string]bool{}
+	unresolved := false
+	for _, ext := range spec.Extensions.Items {
 		plugin, err := s.visibleExtension(ctx, ext.Name, owner)
 		var notFound errExtensionNotFound
 		switch {
 		case errors.As(err, &notFound) && ext.IsInstalled():
 			s.record(SectionApplications, item(ext), ActionFailed, "", err)
+			unresolved = true
 			continue
 		case err != nil && !errors.As(err, &notFound):
 			s.record(SectionApplications, item(ext), ActionFailed, "lookup", err)
+			unresolved = true
 			continue
 		}
 		// An extension which no longer exists can still be removed by its
@@ -451,6 +467,7 @@ func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec Applic
 				}
 			}
 		}
+		listed[contextPath] = true
 
 		if !ext.IsInstalled() {
 			if !isInstalled {
@@ -493,6 +510,26 @@ func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec Applic
 			detail = fmt.Sprintf("version %s: modules updated (%s)", version, strings.Join(modules, ", "))
 		}
 		pending = append(pending, pendingExtension{item(ext), detail})
+	}
+	if spec.Extensions.Exact() {
+		var unlisted []string
+		for _, contextPath := range slices.Sorted(maps.Keys(installed)) {
+			if !listed[contextPath] {
+				unlisted = append(unlisted, contextPath)
+			}
+		}
+		switch {
+		case len(unlisted) == 0:
+		case unresolved:
+			// Never remove an extension which may be the one that failed
+			s.record(SectionApplications, unlistedItem, ActionSkipped,
+				"mode exact: the installed extensions which are not listed are kept because a listed extension could not be resolved: "+strings.Join(unlisted, ", "), nil)
+		default:
+			for _, contextPath := range unlisted {
+				remove = append(remove, contextPath)
+				pending = append(pending, pendingExtension{spec.Name + "/" + contextPath, "removed version " + installed[contextPath].Version + " (not listed, mode exact)"})
+			}
+		}
 	}
 	if len(pending) == 0 {
 		return

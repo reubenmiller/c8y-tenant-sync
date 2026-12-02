@@ -107,7 +107,7 @@ func (m *Manifest) ExtensionReferenceWarnings(contextPaths map[string]string) []
 
 	var warnings []string
 	for i, app := range m.Applications {
-		for j, ref := range app.Extensions {
+		for j, ref := range app.Extensions.Items {
 			if !ref.IsInstalled() || strings.TrimSpace(ref.Name) == "" {
 				continue // removing an extension which is not uploaded is normal
 			}
@@ -115,8 +115,8 @@ func (m *Manifest) ExtensionReferenceWarnings(contextPaths map[string]string) []
 				continue
 			}
 			warnings = append(warnings, fmt.Sprintf(
-				"applications[%d].extensions[%d]: %q is not uploaded by the extensions section, so it must already be on the tenant (matched by name or context path)%s",
-				i, j, ref.Name, didYouMean(suggestNames(ref.Name, candidates, 3))))
+				"%s: %q is not uploaded by the extensions section, so it must already be on the tenant (matched by name or context path)%s",
+				app.Extensions.itemPath(fmt.Sprintf("applications[%d].extensions", i), j), ref.Name, didYouMean(suggestNames(ref.Name, candidates, 3))))
 		}
 	}
 	return warnings

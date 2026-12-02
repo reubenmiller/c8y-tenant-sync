@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,78 +28,6 @@ const (
 
 // AlarmMappingStates are the supported alarm mapping states
 var AlarmMappingStates = []string{AlarmMappingStatePresent, AlarmMappingStateAbsent}
-
-// Alarm mapping sync modes
-const (
-	AlarmMappingModeAdditive = "additive"
-	AlarmMappingModeExact    = "exact"
-)
-
-// AlarmMappingModes are the supported alarm mapping sync modes
-var AlarmMappingModes = []string{AlarmMappingModeAdditive, AlarmMappingModeExact}
-
-// AlarmMappingSectionSpec is the alarmMapping section: the mappings and how
-// they are synced. In the manifest it is either an object with mode and
-// mappings, or just the list of mappings (additive).
-type AlarmMappingSectionSpec struct {
-	Mode     string             `yaml:"mode" json:"mode,omitempty" jsonschema:"description=additive (default) syncs only the listed mappings (state absent deletes one); exact also deletes the mappings of alarm types which are not listed so the list is the complete alarm mapping of the tenant (mappings added in the UI are deleted too),enum=additive,enum=exact"`
-	Mappings []AlarmMappingSpec `yaml:"mappings" json:"mappings,omitempty" jsonschema:"description=Mappings by alarm type"`
-}
-
-// Exact reports whether the mappings which are not listed are deleted
-func (s *AlarmMappingSectionSpec) Exact() bool {
-	return s != nil && strings.TrimSpace(s.Mode) == AlarmMappingModeExact
-}
-
-// UnmarshalYAML accepts the list of mappings (additive) or an object with
-// mode and mappings
-func (s *AlarmMappingSectionSpec) UnmarshalYAML(node *yaml.Node) error {
-	// Decode strictly (unknown fields are errors), like the rest of the
-	// manifest
-	decode := func(target any) error {
-		decoder := yaml.NewDecoder(strings.NewReader(nodeYAML(node)))
-		decoder.KnownFields(true)
-		if err := decoder.Decode(target); err != nil {
-			return fmt.Errorf("line %d: alarmMapping: %w", node.Line, err)
-		}
-		return nil
-	}
-	switch node.Kind {
-	case yaml.SequenceNode:
-		*s = AlarmMappingSectionSpec{}
-		return decode(&s.Mappings)
-	case yaml.MappingNode:
-		type plain AlarmMappingSectionSpec
-		var value plain
-		if err := decode(&value); err != nil {
-			return err
-		}
-		*s = AlarmMappingSectionSpec(value)
-		return nil
-	default:
-		return fmt.Errorf("line %d: alarmMapping must be a list of mappings or an object with mode and mappings", node.Line)
-	}
-}
-
-// MarshalJSON writes the list of mappings unless the mode is exact, so
-// additive manifests (such as exports) keep the short form
-func (s AlarmMappingSectionSpec) MarshalJSON() ([]byte, error) {
-	if !s.Exact() {
-		return json.Marshal(s.Mappings)
-	}
-	type plain AlarmMappingSectionSpec
-	return json.Marshal(plain(s))
-}
-
-// JSONSchemaExtend accepts the list of mappings or the object
-func (AlarmMappingSectionSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
-	mappings, _ := schema.Properties.Get("mappings")
-	object := *schema
-	object.Description = "The mappings and how they are synced"
-	list := *mappings
-	list.Description = "The mappings, synced additively (the same as mode additive)"
-	*schema = jsonschema.Schema{OneOf: []*jsonschema.Schema{&list, &object}}
-}
 
 // AlarmSeverity is the severity of an alarm mapping. It is case-insensitive
 // in the manifest and converted to upper case when it is read.
@@ -203,21 +130,11 @@ func describeAlarmMappingChange(current, desired AlarmMappingSpec) string {
 
 // validateAlarmMapping checks the mode, the alarm types and the severities
 // of the mapping, and that tenantOptions does not set the same options
-func validateAlarmMapping(section *AlarmMappingSectionSpec, options []TenantOptionSpec) []string {
-	if section == nil {
-		return nil
-	}
-	var errs []string
-	path := "alarmMapping"
-	if section.Mode != "" {
-		path = "alarmMapping.mappings"
-		if !slices.Contains(AlarmMappingModes, section.Mode) {
-			errs = append(errs, fmt.Sprintf("alarmMapping.mode: unknown mode %q: supported values are %s", section.Mode, strings.Join(AlarmMappingModes, ", ")))
-		}
-	}
-	types := make(map[string]bool, len(section.Mappings))
-	for i, mapping := range section.Mappings {
-		item := fmt.Sprintf("%s[%d]", path, i)
+func validateAlarmMapping(section ManagedList[AlarmMappingSpec], options []TenantOptionSpec) []string {
+	errs := section.validateMode("alarmMapping")
+	types := make(map[string]bool, len(section.Items))
+	for i, mapping := range section.Items {
+		item := section.itemPath("alarmMapping", i)
 		switch {
 		case strings.TrimSpace(mapping.Type) == "":
 			errs = append(errs, item+": type is required")
@@ -253,29 +170,6 @@ func validateAlarmMapping(section *AlarmMappingSectionSpec, options []TenantOpti
 	return errs
 }
 
-// mergeAlarmMapping merges the alarmMapping sections of two manifests: the
-// mappings by type (the later file wins) and the mode of the later file
-// when it sets one
-func mergeAlarmMapping(base, over *AlarmMappingSectionSpec) *AlarmMappingSectionSpec {
-	if base == nil && over == nil {
-		return nil
-	}
-	out := &AlarmMappingSectionSpec{}
-	var baseMappings, overMappings []AlarmMappingSpec
-	if base != nil {
-		out.Mode = base.Mode
-		baseMappings = base.Mappings
-	}
-	if over != nil {
-		if over.Mode != "" {
-			out.Mode = over.Mode
-		}
-		overMappings = over.Mappings
-	}
-	out.Mappings = mergeByKey(baseMappings, overMappings, func(m AlarmMappingSpec) string { return m.Type })
-	return out
-}
-
 // SyncAlarmMapping sets the alarm mapping of the tenant. In the default
 // additive mode, alarm types which are not in the manifest keep their
 // mapping and only mappings with state absent are deleted; in exact mode
@@ -283,11 +177,11 @@ func mergeAlarmMapping(base, over *AlarmMappingSectionSpec) *AlarmMappingSection
 // created and updated mappings are written with one request, deletes take
 // one request each. A dry run compares the mapping with the tenant when it
 // can read it.
-func (s *Syncer) SyncAlarmMapping(ctx context.Context, section *AlarmMappingSectionSpec) error {
-	if section == nil || (len(section.Mappings) == 0 && !section.Exact()) {
+func (s *Syncer) SyncAlarmMapping(ctx context.Context, section ManagedList[AlarmMappingSpec]) error {
+	if section.IsZero() {
 		return nil
 	}
-	mappings := section.Mappings
+	mappings := section.Items
 
 	reader := s.Client
 	if s.DryRun {
@@ -397,17 +291,14 @@ func (s *Syncer) deleteAlarmMapping(ctx context.Context, alarmType, value string
 
 // alarmMapping reads the alarm mapping of the tenant, sorted by type. It is
 // exported in the default additive mode.
-func (e *Exporter) alarmMapping(ctx context.Context) (*AlarmMappingSectionSpec, error) {
+func (e *Exporter) alarmMapping(ctx context.Context) (ManagedList[AlarmMappingSpec], error) {
 	result := e.Client.Tenants.Options.ListByCategory(ctx, tenantoptions.ListByCategoryOptions{Category: AlarmMappingCategory})
+	var section ManagedList[AlarmMappingSpec]
 	if result.Err != nil {
-		return nil, result.Err
+		return section, result.Err
 	}
-	if len(result.Data) == 0 {
-		return nil, nil
-	}
-	section := &AlarmMappingSectionSpec{}
 	for _, alarmType := range slices.Sorted(maps.Keys(result.Data)) {
-		section.Mappings = append(section.Mappings, parseAlarmMapping(alarmType, result.Data[alarmType]))
+		section.Items = append(section.Items, parseAlarmMapping(alarmType, result.Data[alarmType]))
 	}
 	return section, nil
 }

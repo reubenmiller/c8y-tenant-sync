@@ -16,6 +16,7 @@ import (
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/deploymentmanager/targetstates"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/pagination"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/jsonmodels"
+	"github.com/tidwall/gjson"
 )
 
 // Page sizes of the Deployment Manager lists (the maximum of each API)
@@ -308,11 +309,11 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 		case version.Absent():
 			// deleted below
 		case !found:
-			if s.createDeploymentVersion(ctx, spec.Key, version) && !version.Draft {
+			if s.createDeploymentVersion(ctx, reader, spec.Key, version) && !version.Draft {
 				active = version.Version
 			}
 		default:
-			if s.updateDeploymentVersion(ctx, item, spec.Key, version, current) && !version.Draft {
+			if s.updateDeploymentVersion(ctx, reader, item, spec.Key, version, current) && !version.Draft {
 				active = version.Version
 			}
 		}
@@ -344,17 +345,27 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 
 // createDeploymentVersion creates a version (published unless it is a
 // draft) and reports whether it was created
-func (s *Syncer) createDeploymentVersion(ctx context.Context, key string, version DeploymentVersionSpec) bool {
+func (s *Syncer) createDeploymentVersion(ctx context.Context, reader *api.Client, key string, version DeploymentVersionSpec) bool {
 	item := key + "@" + version.Version
 	detail := "published (becomes the active version)"
 	if version.Draft {
 		detail = "draft"
 	}
+	// Repository references are resolved now: once the version is published
+	// it never changes
+	modules, refs, err := resolveModules(ctx, reader, version)
+	if err != nil {
+		s.record(SectionDeploymentManager, item, ActionFailed, "resolve repository references", err)
+		return false
+	}
+	if len(refs) > 0 {
+		detail += "; " + describeModuleRefs(refs)
+	}
 	if s.DryRun {
 		s.record(SectionDeploymentManager, item, ActionPlanned, "create "+detail, nil)
 		return true
 	}
-	result := s.Client.DeploymentManager.TargetStates.Create(ctx, key, targetstates.CreateOptions{Body: version.body()})
+	result := s.Client.DeploymentManager.TargetStates.Create(ctx, key, targetstates.CreateOptions{Body: version.body(modules)})
 	if result.Err != nil {
 		s.record(SectionDeploymentManager, item, ActionFailed, "create version", result.Err)
 		return false
@@ -367,17 +378,28 @@ func (s *Syncer) createDeploymentVersion(ctx context.Context, key string, versio
 // and publishes it unless the manifest keeps it a draft. A published version
 // is immutable: a change fails with a hint to add a new version. It reports
 // whether the version was published by this call.
-func (s *Syncer) updateDeploymentVersion(ctx context.Context, item, key string, version DeploymentVersionSpec, current jsonmodels.DeploymentTargetState) bool {
-	changes := deploymentVersionDiff(version, current)
+func (s *Syncer) updateDeploymentVersion(ctx context.Context, reader *api.Client, item, key string, version DeploymentVersionSpec, current jsonmodels.DeploymentTargetState) bool {
 	if current.Status() != targetStateDraft {
+		// A published version is immutable: its repository references were
+		// resolved when it was created, so they are not resolved again for
+		// the comparison
+		changes := deploymentVersionDiff(version, moduleSkeleton(version), current)
 		if len(changes) > 0 {
 			s.record(SectionDeploymentManager, item, ActionFailed, "update "+strings.Join(slices.Sorted(maps.Keys(changes)), ", "),
 				fmt.Errorf("version %q is published and can not be changed: add the change as a new version", version.Version))
 			return false
 		}
-		s.record(SectionDeploymentManager, item, ActionUnchanged, "", nil)
+		s.record(SectionDeploymentManager, item, ActionUnchanged, s.newerReferencesNote(ctx, reader, version, current), nil)
 		return false
 	}
+
+	// A draft follows the repository: its references are resolved again
+	modules, _, err := resolveModules(ctx, reader, version)
+	if err != nil {
+		s.record(SectionDeploymentManager, item, ActionFailed, "resolve repository references", err)
+		return false
+	}
+	changes := deploymentVersionDiff(version, modules, current)
 
 	var steps []string
 	if len(changes) > 0 {
@@ -414,16 +436,16 @@ func (s *Syncer) updateDeploymentVersion(ctx context.Context, item, key string, 
 }
 
 // deploymentVersionDiff returns the fields of a version which differ from
-// the manifest: the description (when set) and the modules. Modules count as
+// the manifest: the description (when set) and the modules (resolved, or
+// the skeleton of a published version). Modules count as
 // unchanged when the stored modules contain the declared values.
-func deploymentVersionDiff(version DeploymentVersionSpec, current jsonmodels.DeploymentTargetState) map[string]any {
+func deploymentVersionDiff(version DeploymentVersionSpec, modules []any, current jsonmodels.DeploymentTargetState) map[string]any {
 	changes := map[string]any{}
 	if version.Description != "" && version.Description != current.Description() {
 		changes["description"] = version.Description
 	}
-	modules := version.modules()
 	stored := current.Get("modules")
-	if !stored.Exists() || !jsonSubset(modules, stored.Raw) {
+	if !stored.Exists() || !modulesMatch(modules, stored.Raw) {
 		changes["modules"] = modules
 	}
 	return changes
@@ -688,4 +710,70 @@ func exportDeploymentManager(ctx context.Context, client *api.Client) (*Deployme
 		return nil, nil
 	}
 	return spec, nil
+}
+
+// newerReferencesNote is the detail of an unchanged published version whose
+// version selectors now select other versions: the version stays as it was
+// published, and a new version is needed to roll the newer items out. The
+// lookup is best effort: when it fails the note is left out.
+func (s *Syncer) newerReferencesNote(ctx context.Context, reader *api.Client, version DeploymentVersionSpec, current jsonmodels.DeploymentTargetState) string {
+	if !version.hasModuleRefs() {
+		return ""
+	}
+	_, refs, err := resolveModules(ctx, reader, version)
+	if err != nil {
+		return ""
+	}
+	notes := newerReferences(refs, current.Get("modules").Raw)
+	if len(notes) == 0 {
+		return ""
+	}
+	return strings.Join(notes, "; ") + ": add a new version to roll it out"
+}
+
+// moduleKeys are the parts of a module and payload which the manifest
+// declares: a part the stored module has and the manifest leaves out was
+// removed, which counts as a change (other fields which the API adds to what
+// it stores do not)
+var moduleKeys = []string{"name", "description", "selectionCriteria", "payload"}
+var payloadKeys = []string{"firmware", "software", "configuration", "parameters"}
+
+// modulesMatch reports whether the stored modules match the desired ones:
+// the stored modules contain the desired values (jsonSubset), and no module
+// or payload part the stored modules have was removed from the manifest
+func modulesMatch(desired []any, storedRaw string) bool {
+	if !jsonSubset(desired, storedRaw) {
+		return false
+	}
+	stored := gjson.Parse(storedRaw).Array()
+	for i, module := range desired {
+		want := asMap(module)
+		have := stored[i]
+		for _, key := range moduleKeys {
+			if _, ok := want[key]; !ok && present(have.Get(key)) {
+				return false
+			}
+		}
+		payload := asMap(want["payload"])
+		for _, key := range payloadKeys {
+			if _, ok := payload[key]; !ok && present(have.Get("payload."+key)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// present reports whether a stored value is set: not missing, null or empty
+func present(value gjson.Result) bool {
+	if !value.Exists() || value.Type == gjson.Null {
+		return false
+	}
+	if value.IsArray() {
+		return len(value.Array()) > 0
+	}
+	if value.IsObject() {
+		return len(value.Map()) > 0
+	}
+	return value.String() != ""
 }

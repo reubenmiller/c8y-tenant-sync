@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
 	"sort"
 	"strconv"
 	"strings"
@@ -147,12 +148,12 @@ func (s VersionSelector) Select(versions []repositoryVersion, includePrereleases
 }
 
 // listFirmwareVersions returns all versions of a firmware item
-func (s *Syncer) listFirmwareVersions(ctx context.Context, name string) ([]repositoryVersion, error) {
-	firmware := s.Client.Repository.Firmware.Items.Get(ctx, firmwareitems.ByName(name), firmwareitems.GetOptions{})
+func listFirmwareVersions(ctx context.Context, client *api.Client, name string) ([]repositoryVersion, error) {
+	firmware := client.Repository.Firmware.Items.Get(ctx, firmwareitems.ByName(name), firmwareitems.GetOptions{})
 	if firmware.Err != nil {
 		return nil, fmt.Errorf("firmware item not found: %w", firmware.Err)
 	}
-	result := s.Client.Repository.Firmware.Versions.List(ctx, firmwareversions.ListOptions{
+	result := client.Repository.Firmware.Versions.List(ctx, firmwareversions.ListOptions{
 		FirmwareID:        firmware.Data.ID(),
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
@@ -170,12 +171,12 @@ func (s *Syncer) listFirmwareVersions(ctx context.Context, name string) ([]repos
 }
 
 // listSoftwareVersions returns all versions of a software item
-func (s *Syncer) listSoftwareVersions(ctx context.Context, name, softwareType string) ([]repositoryVersion, error) {
-	software := s.Client.Repository.Software.Items.Get(ctx, softwareitems.ByName(name, softwareType), softwareitems.GetOptions{})
+func listSoftwareVersions(ctx context.Context, client *api.Client, name, softwareType string) ([]repositoryVersion, error) {
+	software := client.Repository.Software.Items.Get(ctx, softwareitems.ByName(name, softwareType), softwareitems.GetOptions{})
 	if software.Err != nil {
 		return nil, fmt.Errorf("software item not found: %w", software.Err)
 	}
-	result := s.Client.Repository.Software.Versions.List(ctx, softwareversions.ListOptions{
+	result := client.Repository.Software.Versions.List(ctx, softwareversions.ListOptions{
 		SoftwareID:        software.Data.ID(),
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})

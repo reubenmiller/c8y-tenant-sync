@@ -2415,7 +2415,7 @@ deploymentManager:
         steps:
           - id: canary
             threshold: 1%           # of priorityResolution: 100 here
-            preconditions: [{type: minTimeInStep, value: PT1H}]
+            preconditions: [{type: minTimeInStep, value: 1h}]   # or PT1H
           - id: everyone
             threshold: 100%         # or the number of priorities: 10000
       safetyConditions:
@@ -2427,7 +2427,10 @@ deploymentManager:
             - selectionCriteria: []   # every device
               payload:
                 software:
-                  - {name: tedge, version: 1.4.0, action: install}
+                  # from the software repository: the latest 1.x version
+                  # when the version is created (url filled in)
+                  - {name: tedge, softwareType: apt, versionSelector: ^1.0, action: install}
+                  - {name: htop, version: latest, softwareType: apt, action: install}  # as written
         - version: 1.1.0
           draft: true
           modules:
@@ -2441,8 +2444,13 @@ deploymentManager:
 - **Settings** (`name`, `description`, `gateController`, `allowClientSuppliedPriority`, `status`, `statusReason`, `safetyConditions`) are only updated when they are set and differ. `status` is left alone when omitted, so a rollout which the emergency stop service paused stays paused.
 - **`priorityResolution`** can never change after the deployment is created. An existing deployment with another value fails instead of being changed.
 - **Step thresholds** of the `stepped` gate controller can be percentages of `priorityResolution` (`30%`, `12.5%`). They are converted to the number of priorities, rounded to the nearest, with the resolution of the manifest, the existing deployment's (it never changes), or the API default of 10000 for a new deployment. `100%` is always the whole resolution. A plain number is the number of priorities. Other gate controllers get their configuration as it is written.
+- **Precondition durations** of the `stepped` gate controller, such as `minTimeInStep`, can be written as `30s`, `5m`, `1h30m`, `2d` or `1d12h` as well as ISO 8601 (`PT5M`). They are converted to ISO 8601 before the configuration is compared and written.
 - **`gateConfiguration`** belongs to the gate controller, which writes its progress into it (opened steps, approvals). It counts as unchanged while the stored configuration contains the declared values, so the progress is kept. When it differs, the declared configuration replaces the stored one, which can reset the progress. The write is conditional on the revision that was read, so a gate controller writing at the same moment is not overwritten.
 - **Versions** are created in the order listed. A version is published by default and becomes the active version, so the last published version in the list is rolled out. `draft: true` creates a draft, which can still change and is updated when its modules or description differ. A published version is immutable: changing it fails with a hint to add the change as a new version. Modules count as unchanged while the stored modules contain the declared values.
+- **Repository references**: a firmware or software entry of a module payload with `versionSelector` (`latest`, `latest-1`, `^1.6`, with `includePrereleases`) or `fromRepository: true` (with an exact `version`) is looked up in the tenant's repository, like a [device profile](#device-profiles) entry: the selected version and its url are filled in (an explicit `url` is kept). A configuration entry with `fromRepository: true` and a `name` gets the url of the configuration item with that name and `type`. Entries without these keys are sent as written, e.g. a package which the device's package manager installs.
+  - References are resolved when a version is created and every time a draft is synced, so a draft follows the repository until it is published.
+  - A published version is immutable and is never resolved again: it keeps what it was published with. When a selector now picks another version, the run says so (`software tedge: 1.7.0 is selected now (published with 1.6.0): add a new version to roll it out`) without changing or failing anything.
+  - The section runs after the software, firmware and configuration sections, so versions can reference items the same manifest syncs.
 - **`activeVersion`** is applied once the versions are created and updated, and before any version is deleted: a draft is published, and a published version is activated again (a rollback). So a run can roll back and delete the version it rolled back from. Publishing and activating reset the rollout clock.
 - **Deleting**: a version with `state: absent` is deleted, except the active version, which fails until another version is active. `versions: {mode: exact, items: [...]}` also deletes the versions which are not listed, but keeps the active one. A deployment with `state: absent` is deleted with all its versions. An absent entry may keep its other fields: they are ignored.
 - The section runs after the repository sections and the device profiles, so modules can use items which the same manifest synced. The service user of [target tenants](#target-tenants) gets the `ROLE_DEPLOYMENT_DEPLOYMENTS_READ` and `ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN` roles.

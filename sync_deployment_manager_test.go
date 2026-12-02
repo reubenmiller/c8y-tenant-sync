@@ -30,6 +30,12 @@ type fakeDeploymentManager struct {
 	writes      []string // "METHOD path" of every write, in order
 	ifMatch     []string
 	unavailable bool
+
+	// The software repository: the versions of each item, and the
+	// configuration items by name (their url)
+	software      map[string][]string
+	configuration map[string]string
+	queries       []string
 }
 
 const dmBase = "/service/deployment-admin-api/deployments"
@@ -85,6 +91,10 @@ func (f *fakeDeploymentManager) state(key, version string) map[string]any {
 func (f *fakeDeploymentManager) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if strings.HasPrefix(r.URL.Path, "/inventory/") {
+		f.serveRepository(w, r)
+		return
+	}
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
@@ -674,4 +684,232 @@ deploymentManager:
 	d := m.DeploymentManager.Deployments[0]
 	assert.Equal(t, percentSteps(int64(300), int64(1000))["steps"].([]any)[0].(map[string]any)["threshold"],
 		d.gateConfigurationFor(d.creationResolution())["steps"].([]any)[0].(map[string]any)["threshold"])
+}
+
+// serveRepository answers the inventory queries of the software and
+// configuration repository lookups
+func (f *fakeDeploymentManager) serveRepository(w http.ResponseWriter, r *http.Request) {
+	reply := func(value any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(value)
+	}
+	query := r.URL.Query().Get("query") + r.URL.Query().Get("q")
+	f.queries = append(f.queries, r.URL.Path+"?"+query)
+	stats := map[string]any{"currentPage": 1, "pageSize": 2000}
+	items := []any{}
+	if id, ok := strings.CutPrefix(r.URL.Path, "/inventory/managedObjects/sw-"); ok {
+		reply(map[string]any{"id": "sw-" + id, "name": id, "type": "c8y_Software", "softwareType": "apt"})
+		return
+	}
+	switch {
+	case strings.Contains(query, "c8y_SoftwareBinary"):
+		for name, versions := range f.software {
+			if strings.Contains(query, "bygroupid(sw-"+name+")") {
+				for _, v := range versions {
+					if want := extractVersionFilter(query, "c8y_Software.version"); want != "" && want != v {
+						continue
+					}
+					items = append(items, map[string]any{"id": "v-" + v, "c8y_Software": map[string]any{
+						"version": v, "url": "https://example.com/" + name + "/" + v,
+					}})
+				}
+			}
+		}
+	case strings.Contains(query, "c8y_Software"):
+		for name := range f.software {
+			if strings.Contains(query, "'"+name+"'") {
+				items = append(items, map[string]any{"id": "sw-" + name, "name": name, "type": "c8y_Software", "softwareType": "apt"})
+			}
+		}
+	case strings.Contains(query, "c8y_ConfigurationDump"):
+		for name, url := range f.configuration {
+			if strings.Contains(query, "'"+name+"'") {
+				items = append(items, map[string]any{"id": "cfg-" + name, "name": name, "type": "c8y_ConfigurationDump", "url": url})
+			}
+		}
+	}
+	reply(map[string]any{"managedObjects": items, "statistics": stats})
+}
+
+func softwareRef(name, selector string) map[string]any {
+	return map[string]any{
+		"selectionCriteria": []any{},
+		"payload": map[string]any{
+			"software": []any{map[string]any{"name": name, "softwareType": "apt", "action": "install", "versionSelector": selector}},
+		},
+	}
+}
+
+func TestSyncDeploymentManagerRepositoryReferences(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{"tedge": {"1.5.0", "1.6.0"}}
+	f.configuration = map[string]string{"agent-config": "https://example.com/config/agent"}
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+
+	module := softwareRef("tedge", "latest")
+	module["payload"].(map[string]any)["configuration"] = []any{
+		map[string]any{"name": "agent-config", "type": "agent", "fromRepository": true},
+	}
+	spec := DeploymentSpec{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(
+			DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{module}},
+			DeploymentVersionSpec{Version: "1.1", Draft: true, Modules: []map[string]any{softwareRef("tedge", "latest")}},
+		),
+	}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	results := dmResults(s)
+	require.Equal(t, ActionCreated, results["fleet@1.0"].Action, results["fleet@1.0"].Err)
+	assert.Equal(t, "published (becomes the active version); software tedge 1.6.0, configuration agent-config", results["fleet@1.0"].Detail)
+
+	// The references are resolved and the manifest-only keys removed
+	payload := f.state("fleet", "1.0")["modules"].([]any)[0].(map[string]any)["payload"].(map[string]any)
+	assert.Equal(t, []any{map[string]any{
+		"name": "tedge", "version": "1.6.0", "softwareType": "apt", "action": "install", "url": "https://example.com/tedge/1.6.0",
+	}}, payload["software"])
+	assert.Equal(t, []any{map[string]any{"type": "agent", "url": "https://example.com/config/agent"}}, payload["configuration"])
+
+	// Unchanged while the repository is
+	s.Results = nil
+	f.writes = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Empty(t, f.writes)
+
+	// A newer version: the draft follows it, the published version stays
+	// as it was published and says so
+	s.Results = nil
+	f.software["tedge"] = append(f.software["tedge"], "1.7.0")
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	results = dmResults(s)
+	assert.Equal(t, ActionUnchanged, results["fleet@1.0"].Action, results["fleet@1.0"].Err)
+	assert.Equal(t, "software tedge: 1.7.0 is selected now (published with 1.6.0): add a new version to roll it out", results["fleet@1.0"].Detail)
+	assert.Equal(t, ActionUpdated, results["fleet@1.1"].Action, results["fleet@1.1"].Err)
+	assert.Equal(t, []string{"PUT /fleet/targetstates/1.1"}, f.writes)
+	draft := f.state("fleet", "1.1")["modules"].([]any)[0].(map[string]any)["payload"].(map[string]any)["software"].([]any)[0]
+	assert.Equal(t, "1.7.0", draft.(map[string]any)["version"])
+
+	// A changed module of a published version still fails
+	s.Results = nil
+	spec.Versions.Items[0].Modules = []map[string]any{softwareRef("tedge", "latest")}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Equal(t, ActionFailed, dmResults(s)["fleet@1.0"].Action)
+}
+
+func TestSyncDeploymentManagerReferenceNotFound(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{}
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("missing", "latest")}}),
+	}}}))
+	r := dmResults(s)["fleet@1.0"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "software missing (versionSelector latest)")
+	assert.Empty(t, f.writes)
+}
+
+func TestSyncDeploymentManagerReferencesInDryRun(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{"tedge": {"1.6.0"}}
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	s.DryRun = true
+	s.DryRunReader = s.Client
+	s.Client = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("tedge", "latest")}}),
+	}}}))
+	r := dmResults(s)["fleet@1.0"]
+	assert.Equal(t, ActionPlanned, r.Action, r.Err)
+	assert.Equal(t, "create published (becomes the active version); software tedge 1.6.0", r.Detail)
+	assert.Empty(t, f.writes)
+}
+
+func TestValidateModuleRefs(t *testing.T) {
+	module := func(payload map[string]any) []map[string]any {
+		return []map[string]any{{"selectionCriteria": []any{}, "payload": payload}}
+	}
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(
+			DeploymentVersionSpec{Version: "ok", Modules: module(map[string]any{
+				"firmware": map[string]any{"name": "image", "versionSelector": "^1.0", "includePrereleases": true},
+				"software": []any{
+					map[string]any{"name": "tedge", "version": "1.0", "fromRepository": true},
+					map[string]any{"name": "plain", "version": "latest"},
+				},
+				"configuration": []any{map[string]any{"name": "cfg", "type": "agent", "fromRepository": true}},
+			})},
+			DeploymentVersionSpec{Version: "bad", Modules: module(map[string]any{
+				"firmware": map[string]any{"versionSelector": "latest", "version": "1.0"},
+				"software": []any{
+					map[string]any{"name": "a", "versionSelector": "not a selector"},
+					map[string]any{"name": "b", "fromRepository": true},
+					map[string]any{"name": "c", "version": "1", "includePrereleases": true},
+					map[string]any{"name": "d", "fromRepository": "yes"},
+				},
+				"configuration": []any{map[string]any{"name": "cfg", "versionSelector": "latest"}},
+			})},
+		),
+	}}})
+	joined := strings.Join(errs, "\n")
+	assert.NotContains(t, joined, "versions[0]")
+	for _, want := range []string{
+		"versions[1].modules.0.payload.firmware: name is required",
+		"versions[1].modules.0.payload.firmware: version and versionSelector are mutually exclusive",
+		"versions[1].modules.0.payload.software.0: versionSelector:",
+		"versions[1].modules.0.payload.software.1: version or versionSelector is required",
+		"versions[1].modules.0.payload.software.2: includePrereleases needs versionSelector",
+		"versions[1].modules.0.payload.software.3: fromRepository must be true or false",
+		"versions[1].modules.0.payload.configuration.0: versionSelector is only supported for firmware and software",
+	} {
+		assert.Contains(t, joined, want)
+	}
+}
+
+func TestGateConfigurationDurations(t *testing.T) {
+	for value, want := range map[string]string{
+		"5m": "PT5M", "30s": "PT30S", "1h30m": "PT1H30M", "2d": "P2D", "1d12h": "P1DT12H",
+		"0s": "PT0S", "90m": "PT1H30M", "1.5s": "PT1.5S", "PT5M": "PT5M", "P1D": "P1D",
+	} {
+		spec := DeploymentSpec{GateController: "stepped", GateConfiguration: map[string]any{"steps": []any{
+			map[string]any{"id": "a", "threshold": 10, "preconditions": []any{map[string]any{"type": "minTimeInStep", "value": value}}},
+		}}}
+		got := spec.gateConfigurationFor(1000)["steps"].([]any)[0].(map[string]any)["preconditions"].([]any)[0].(map[string]any)["value"]
+		assert.Equal(t, want, got, value)
+	}
+
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "a", Name: "x", GateController: "stepped", GateConfiguration: map[string]any{"steps": []any{
+			map[string]any{"id": "s", "threshold": 10, "preconditions": []any{
+				map[string]any{"type": "minTimeInStep", "value": "5m"},
+				map[string]any{"type": "minTimeInStep", "value": "five minutes"},
+				map[string]any{"type": "minSuccessRate", "value": 0.8},
+			}},
+		}}},
+		{Key: "b", Name: "x", GateController: "custom", GateConfiguration: map[string]any{"steps": []any{
+			map[string]any{"id": "s", "preconditions": []any{map[string]any{"type": "minTimeInStep", "value": "5m"}}},
+		}}},
+	}})
+	joined := strings.Join(errs, "\n")
+	assert.Contains(t, joined, `deployments[0].gateConfiguration.steps[0].preconditions[1].value: "five minutes" must be an ISO 8601 duration`)
+	assert.Contains(t, joined, "deployments[1].gateConfiguration.steps[0].preconditions[0].value: a duration such as 5m needs gateController stepped")
+	assert.NotContains(t, joined, "preconditions[0].value: \"5m\"")
+}
+
+func TestSyncDeploymentManagerDurationsAreIdempotent(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	spec := DeploymentSpec{Key: "fleet", Name: "Fleet", GateController: "stepped", GateConfiguration: map[string]any{"steps": []any{
+		map[string]any{"id": "canary", "threshold": "30%", "preconditions": []any{map[string]any{"type": "minTimeInStep", "value": "5m"}}},
+	}}}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	stored := f.deployments["fleet"]["gateConfiguration"].(map[string]any)["steps"].([]any)[0].(map[string]any)
+	assert.Equal(t, "PT5M", stored["preconditions"].([]any)[0].(map[string]any)["value"])
+	assert.Equal(t, float64(3000), stored["threshold"])
+
+	s.Results = nil
+	f.writes = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Empty(t, f.writes)
 }

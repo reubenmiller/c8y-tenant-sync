@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // The Deployment Manager is in private preview: it is not available in
@@ -63,7 +64,7 @@ type DeploymentSpec struct {
 
 	// GateConfiguration is owned by the gate controller, which also writes
 	// its progress into it
-	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%\\, converted to the number of priorities when it is written); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
+	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%\\, converted to the number of priorities\\, and a precondition duration may be written as 30s\\, 5m\\, 1h30m or 2d\\, converted to ISO 8601); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
 
 	// PriorityResolution can only be set when the deployment is created
 	PriorityResolution *int `yaml:"priorityResolution" json:"priorityResolution,omitempty" jsonschema:"description=Size of the device priority space (the granularity of the rollout); only set when the deployment is created\\, since it can never be changed (an existing deployment with another value fails),minimum=100,maximum=10000,example=10000"`
@@ -116,7 +117,7 @@ type DeploymentVersionSpec struct {
 	Draft bool `yaml:"draft" json:"draft,omitempty" jsonschema:"description=Create the version as a draft (it can be changed and is not rolled out until it is published\\, e.g. with activeVersion); by default a new version is published and becomes the active one. Ignored for a version which is published already"`
 
 	// Modules are the parts of the desired state, selected per device
-	Modules []map[string]any `yaml:"modules" json:"modules" jsonschema:"description=Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware\\, software\\, configuration and parameters; a published version is immutable\\, so changed modules need a new version"`
+	Modules []map[string]any `yaml:"modules" json:"modules" jsonschema:"description=Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware\\, software\\, configuration and parameters; a published version is immutable\\, so changed modules need a new version. A firmware or software entry with versionSelector (or fromRepository: true and an exact version) and a configuration entry with fromRepository: true and a name are looked up in the tenant's repository when the version is created or a draft is synced (the version and url are filled in); a published version keeps what it was published with"`
 }
 
 // Absent reports whether the version is to be deleted
@@ -124,11 +125,11 @@ func (v DeploymentVersionSpec) Absent() bool {
 	return strings.TrimSpace(v.State) == DeploymentStateAbsent
 }
 
-// body is the target state body of a new version
-func (v DeploymentVersionSpec) body() map[string]any {
+// body is the target state body of a new version with the resolved modules
+func (v DeploymentVersionSpec) body(modules []any) map[string]any {
 	body := map[string]any{
 		"version": v.Version,
-		"modules": v.modules(),
+		"modules": modules,
 		"draft":   v.Draft,
 	}
 	if v.Description != "" {
@@ -222,6 +223,8 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 			}
 			if version.Absent() {
 				absent[version.Version] = true
+			} else {
+				errs = append(errs, validateModuleRefs(versionLabel, version)...)
 			}
 		}
 		if deployment.ActiveVersion != "" {
@@ -272,7 +275,85 @@ func validateGateThresholds(label string, deployment DeploymentSpec) []string {
 			errs = append(errs, fmt.Sprintf("%s: a percentage threshold (%s) needs gateController %s; give the number of priorities for other gate controllers", stepLabel, value, steppedGateController))
 		}
 	}
+	for i, step := range steps {
+		fields, _ := step.(map[string]any)
+		preconditions, _ := fields["preconditions"].([]any)
+		for j, precondition := range preconditions {
+			value, ok := asMap(precondition)["value"].(string)
+			if !ok || isISODuration(value) {
+				continue
+			}
+			valueLabel := fmt.Sprintf("%s.steps[%d].preconditions[%d].value", label, i, j)
+			if _, _, err := parseHumanDuration(value); err != nil {
+				errs = append(errs, fmt.Sprintf("%s: %q must be an ISO 8601 duration (PT5M) or a duration such as 30s, 5m, 1h30m or 2d", valueLabel, value))
+				continue
+			}
+			if deployment.GateController != steppedGateController {
+				errs = append(errs, fmt.Sprintf("%s: a duration such as %s needs gateController %s; write it as an ISO 8601 duration for other gate controllers", valueLabel, value, steppedGateController))
+			}
+		}
+	}
 	return errs
+}
+
+// isISODuration reports whether a value looks like an ISO 8601 duration
+// (PT5M, P1D); it is passed to the gate controller as it is
+func isISODuration(value string) bool {
+	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(value)), "P")
+}
+
+// humanDays matches the leading days of a duration such as 2d or 1d12h
+var humanDays = regexp.MustCompile(`^(\d+)d(.*)$`)
+
+// parseHumanDuration parses a duration such as 30s, 5m, 1h30m, 2d or 1d12h
+// (Go durations plus whole days) into whole days and the rest
+func parseHumanDuration(value string) (days int64, rest time.Duration, err error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if m := humanDays.FindStringSubmatch(value); m != nil {
+		days, err = strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			return 0, 0, err
+		}
+		value = m[2]
+		if value == "" {
+			return days, 0, nil
+		}
+	}
+	rest, err = time.ParseDuration(value)
+	if err != nil {
+		return 0, 0, err
+	}
+	if rest < 0 {
+		return 0, 0, fmt.Errorf("negative duration %q", value)
+	}
+	return days, rest, nil
+}
+
+// isoDuration formats days and a duration as an ISO 8601 duration: 2d is
+// P2D, 5m is PT5M, 1d12h is P1DT12H and 0s is PT0S. Days are only used
+// when they are written as days.
+func isoDuration(days int64, rest time.Duration) string {
+	var b strings.Builder
+	b.WriteString("P")
+	if days > 0 {
+		b.WriteString(strconv.FormatInt(days, 10) + "D")
+	}
+	if rest > 0 || days == 0 {
+		b.WriteString("T")
+		hours := int64(rest / time.Hour)
+		minutes := int64(rest % time.Hour / time.Minute)
+		seconds := (rest % time.Minute).Seconds()
+		if hours > 0 {
+			b.WriteString(strconv.FormatInt(hours, 10) + "H")
+		}
+		if minutes > 0 {
+			b.WriteString(strconv.FormatInt(minutes, 10) + "M")
+		}
+		if seconds > 0 || (hours == 0 && minutes == 0) {
+			b.WriteString(strconv.FormatFloat(seconds, 'f', -1, 64) + "S")
+		}
+	}
+	return b.String()
 }
 
 // parsePercentage parses a threshold percentage such as "30%" or "12.5%"
@@ -295,7 +376,8 @@ const defaultPriorityResolution = 10000
 // gateConfigurationFor returns the gate configuration to write for a
 // deployment with the priority resolution: for the stepped gate controller,
 // percentage thresholds are converted to the number of priorities (rounded
-// to the nearest, so 100% is the whole resolution). Other values are left as
+// to the nearest, so 100% is the whole resolution) and durations such as 5m
+// in the preconditions to ISO 8601 (PT5M). Other values are left as
 // they are; the manifest is not changed.
 func (d DeploymentSpec) gateConfigurationFor(resolution int64) map[string]any {
 	if d.GateConfiguration == nil || d.GateController != steppedGateController {
@@ -313,16 +395,15 @@ func (d DeploymentSpec) gateConfigurationFor(resolution int64) map[string]any {
 		if !ok {
 			continue
 		}
-		value, ok := fields["threshold"].(string)
-		if !ok {
-			continue
-		}
-		percent, err := parsePercentage(value)
-		if err != nil {
-			continue // reported by validate
-		}
 		fields = maps.Clone(fields)
-		fields["threshold"] = int64(math.Round(percent / 100 * float64(resolution)))
+		if value, ok := fields["threshold"].(string); ok {
+			if percent, err := parsePercentage(value); err == nil { // else reported by validate
+				fields["threshold"] = int64(math.Round(percent / 100 * float64(resolution)))
+			}
+		}
+		if preconditions, ok := fields["preconditions"].([]any); ok {
+			fields["preconditions"] = isoPreconditions(preconditions)
+		}
 		converted[i] = fields
 	}
 	config["steps"] = converted
@@ -336,4 +417,29 @@ func (d DeploymentSpec) creationResolution() int64 {
 		return int64(*d.PriorityResolution)
 	}
 	return defaultPriorityResolution
+}
+
+// isoPreconditions returns the preconditions with durations such as 5m
+// written as ISO 8601 durations
+func isoPreconditions(preconditions []any) []any {
+	out := make([]any, len(preconditions))
+	for i, precondition := range preconditions {
+		out[i] = precondition
+		fields, ok := precondition.(map[string]any)
+		if !ok {
+			continue
+		}
+		value, ok := fields["value"].(string)
+		if !ok || isISODuration(value) {
+			continue
+		}
+		days, rest, err := parseHumanDuration(value)
+		if err != nil {
+			continue // reported by validate
+		}
+		fields = maps.Clone(fields)
+		fields["value"] = isoDuration(days, rest)
+		out[i] = fields
+	}
+	return out
 }

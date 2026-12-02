@@ -565,7 +565,7 @@
         },
         "gateConfiguration": {
           "type": "object",
-          "description": "Configuration of the gate controller (for the stepped controller: steps with id, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%, converted to the number of priorities when it is written); only written when the deployment's configuration does not contain these values, which can reset the gate progress; left alone when omitted"
+          "description": "Configuration of the gate controller (for the stepped controller: steps with id, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%, converted to the number of priorities, and a precondition duration may be written as 30s, 5m, 1h30m or 2d, converted to ISO 8601); only written when the deployment's configuration does not contain these values, which can reset the gate progress; left alone when omitted"
         },
         "priorityResolution": {
           "type": "integer",
@@ -648,7 +648,7 @@
             "type": "object"
           },
           "type": "array",
-          "description": "Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware, software, configuration and parameters; a published version is immutable, so changed modules need a new version"
+          "description": "Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware, software, configuration and parameters; a published version is immutable, so changed modules need a new version. A firmware or software entry with versionSelector (or fromRepository: true and an exact version) and a configuration entry with fromRepository: true and a name are looked up in the tenant's repository when the version is created or a draft is synced (the version and url are filled in); a published version keeps what it was published with"
         }
       },
       "additionalProperties": false,

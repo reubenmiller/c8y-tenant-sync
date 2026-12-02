@@ -30,8 +30,8 @@ type Manifest struct {
 	TenantOptions []TenantOptionSpec `yaml:"tenantOptions" json:"tenantOptions,omitempty" jsonschema:"description=Tenant options to set (created if missing and updated when the value differs)"`
 	// AlarmMapping is stored in the tenant options of the
 	// alarm.type.mapping category
-	AlarmMapping *AlarmMappingSectionSpec `yaml:"alarmMapping" json:"alarmMapping,omitempty" jsonschema:"description=Alarm mapping (the Alarm mapping page of the Administration application): the new severity and description of the alarms of a type; stored as the tenant options of the alarm.type.mapping category; a list of mappings (additive: alarm types which are not listed keep their mapping and only mappings with state absent are deleted) or an object with mode (additive or exact) and mappings"`
-	Features     []FeatureSpec            `yaml:"features" json:"features,omitempty" jsonschema:"description=Feature toggles to enable or disable for the current tenant"`
+	AlarmMapping ManagedList[AlarmMappingSpec] `yaml:"alarmMapping" json:"alarmMapping,omitempty,omitzero" jsonschema:"description=Alarm mapping (the Alarm mapping page of the Administration application): the new severity and description of the alarms of a type; stored as the tenant options of the alarm.type.mapping category. A list of mappings (additive: alarm types which are not listed keep their mapping and only mappings with state absent are deleted) or {mode: exact\\, items: [...]}: the mappings of alarm types which are not listed are deleted too (mappings added in the UI as well)"`
+	Features     []FeatureSpec                 `yaml:"features" json:"features,omitempty" jsonschema:"description=Feature toggles to enable or disable for the current tenant"`
 
 	RetentionRules []RetentionRuleSpec `yaml:"retentionRules" json:"retentionRules,omitempty" jsonschema:"description=Retention rules to ensure exist (matched by dataType/fragmentType/type/source; maximumAge updated when it differs)"`
 
@@ -47,11 +47,11 @@ type Manifest struct {
 	// SmartGroups are dynamic groups whose devices are selected by an
 	// inventory query
 	SmartGroups []SmartGroupSpec `yaml:"smartGroups" json:"smartGroups,omitempty" jsonschema:"description=Smart groups (dynamic groups) to create/update or delete with state absent: groups whose devices are selected by an inventory query (matched by name; smart groups which are not listed are never changed and deleting a smart group never deletes devices)"`
-	GlobalRoles []GlobalRoleSpec `yaml:"globalRoles" json:"globalRoles,omitempty" jsonschema:"description=Global roles (user groups in the API) to create/update with permissions assigned (additive: existing permissions are never removed) or delete with state absent"`
+	GlobalRoles []GlobalRoleSpec `yaml:"globalRoles" json:"globalRoles,omitempty" jsonschema:"description=Global roles (user groups in the API) to create/update with permissions assigned (permissions is a list (additive: permissions not listed are kept) or {mode: exact\\, items: [...]} to remove the others) or delete with state absent"`
 	// InventoryRoles are permission sets which users get on specific device
 	// groups through users[].inventoryRoles
 	InventoryRoles []InventoryRoleSpec `yaml:"inventoryRoles" json:"inventoryRoles,omitempty" jsonschema:"description=Inventory roles to create/update/rename/delete (matched by name; roles not listed are never deleted); users get them on device groups through users[].inventoryRoles"`
-	Users          []UserSpec          `yaml:"users" json:"users,omitempty" jsonschema:"description=Users to create/update (or delete with state absent) and give global roles and inventory roles (additive by default: existing roles are never removed unless a user sets inventoryRolesMode exact)"`
+	Users          []UserSpec          `yaml:"users" json:"users,omitempty" jsonschema:"description=Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list, synced additively: roles not listed are kept; or {mode: exact\\, items: [...]} to remove the others)"`
 	// GlobalRoleAssignments add or remove global roles on every user
 	// matching a selector
 	GlobalRoleAssignments []GlobalRoleAssignmentSpec `yaml:"globalRoleAssignments" json:"globalRoleAssignments,omitempty" jsonschema:"description=Rules which add global roles to (or remove them from) every user matching a selector, without naming the users: existing users and users created by the users section alike. Applied after the users section, in the order written; roles a rule does not name are never removed"`
@@ -114,8 +114,8 @@ type ChildTenantSpec struct {
 	CustomProperties map[string]any `yaml:"customProperties" json:"customProperties,omitempty" jsonschema:"description=Custom properties of the tenant (declared keys are set when they differ; other keys are kept)"`
 
 	// Applications are subscribed to the tenant (additive: subscriptions not
-	// listed are kept)
-	Applications []string `yaml:"applications" json:"applications,omitempty" jsonschema:"description=Names of applications to subscribe to the tenant (additive; missing subscriptions are also added to existing tenants),example=devicemanagement"`
+	// listed are kept; mode exact unsubscribes them)
+	Applications ManagedList[string] `yaml:"applications" json:"applications,omitempty,omitzero" jsonschema:"description=Names of applications the tenant is subscribed to (missing subscriptions are also added to existing tenants). A list (additive: other subscriptions are kept) or {mode: exact\\, items: [...]}: the applications which are not listed are unsubscribed (except applications owned by the tenant itself and the credentials application of the targets section),example=devicemanagement"`
 }
 
 // Credential modes for applying the manifest to other tenants
@@ -517,9 +517,10 @@ type ApplicationSpec struct {
 	// source and the application which the extensions are installed into
 	Owner string `yaml:"owner" json:"owner,omitempty" jsonschema:"description=Which tenant owns the web application which the source is uploaded to and the extensions are installed into: sync (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target),enum=sync,enum=target"`
 
-	// Extensions are installed into the application (additive: installed
+	// Extensions are installed into the application (additive unless the
+	// mode is exact: installed
 	// extensions which are not listed are kept)
-	Extensions []ApplicationExtensionSpec `yaml:"extensions" json:"extensions,omitempty" jsonschema:"description=UI extensions to install into the application (additive: other installed extensions are kept; installed: false removes one). The application must be owned by the tenant running the sync: give it a source to replace a built-in application with a tenant-owned copy"`
+	Extensions ManagedList[ApplicationExtensionSpec] `yaml:"extensions" json:"extensions,omitempty,omitzero" jsonschema:"description=UI extensions to install into the application. A list (additive: other installed extensions are kept; installed: false removes one) or {mode: exact\\, items: [...]}: installed extensions which are not listed are removed. The application must be owned by the tenant running the sync: give it a source to replace a built-in application with a tenant-owned copy"`
 }
 
 // Application owners: the tenant running the sync or each target tenant
@@ -722,8 +723,9 @@ func isBuiltinGlobalRole(name string) bool {
 
 // GlobalRoleSpec ensures a global role (a user group in the Cumulocity API)
 // exists with the given description and permissions, or (state: absent) that
-// it does not exist. Permission assignments are additive: permissions
-// already on the role but absent from the manifest are left alone.
+// it does not exist. Permission assignments are additive (permissions
+// already on the role but absent from the manifest are left alone) unless
+// the permissions list has mode exact.
 type GlobalRoleSpec struct {
 	Name string `yaml:"name" json:"name" jsonschema:"description=Name of the global role,example=operators"`
 
@@ -734,8 +736,8 @@ type GlobalRoleSpec struct {
 
 	// Permissions lists the ROLE_* permission names assigned to the global
 	// role. Missing permissions are assigned; permissions not listed are
-	// never removed.
-	Permissions []string `yaml:"permissions" json:"permissions,omitempty" jsonschema:"description=Permission names (ROLE_*) assigned to the global role (additive; permissions not listed are never removed),example=ROLE_INVENTORY_READ"`
+	// removed only in mode exact.
+	Permissions ManagedList[string] `yaml:"permissions" json:"permissions,omitempty,omitzero" jsonschema:"description=Permission names (ROLE_*) assigned to the global role. A list (additive: permissions not listed are kept) or {mode: exact\\, items: [...]}: permissions not listed are removed (not allowed for built-in global roles; refused for a global role of the user running the sync when it would remove a permission),example=ROLE_INVENTORY_READ"`
 }
 
 // Absent reports whether the global role is to be deleted
@@ -778,17 +780,14 @@ type UserSpec struct {
 	SendPasswordResetEmail bool `yaml:"sendPasswordResetEmail" json:"sendPasswordResetEmail,omitempty" jsonschema:"description=Send a password reset email when creating the user (requires email; alternative to password)"`
 
 	// GlobalRoles lists the global roles (user groups in the API) the user
-	// is assigned to. Missing roles are added; roles not listed are never
-	// removed.
-	GlobalRoles []string `yaml:"globalRoles" json:"globalRoles,omitempty" jsonschema:"description=Global role names the user is assigned to (additive; global roles not listed are never removed),example=operators"`
+	// is assigned to. Missing roles are added; roles not listed are removed
+	// only in mode exact.
+	GlobalRoles ManagedList[string] `yaml:"globalRoles" json:"globalRoles,omitempty,omitzero" jsonschema:"description=Global role names the user is assigned to. A list (additive: global roles not listed are kept) or {mode: exact\\, items: [...]}: the user is removed from the global roles which are not listed (not allowed for the user running the sync),example=operators"`
 
 	// InventoryRoles give the user inventory roles on device groups.
-	// Missing roles are added; with inventoryRolesMode additive (the
-	// default) roles and assignments not listed are never removed.
-	InventoryRoles []InventoryAssignmentSpec `yaml:"inventoryRoles" json:"inventoryRoles,omitempty" jsonschema:"description=Inventory roles the user gets on device groups (additive by default: roles and assignments not listed are kept; see inventoryRolesMode)"`
-
-	// InventoryRolesMode is additive (the default) or exact
-	InventoryRolesMode string `yaml:"inventoryRolesMode" json:"inventoryRolesMode,omitempty" jsonschema:"description=additive (default) only adds the inventory roles listed in inventoryRoles; exact makes them the user's full inventory access: on each listed group the roles are set to exactly the listed roles and the assignments on groups which are not listed are deleted (an empty or missing inventoryRoles removes all inventory access). Not allowed for the user running the sync,enum=additive,enum=exact"`
+	// Missing roles are added; in mode exact the roles and assignments
+	// which are not listed are removed.
+	InventoryRoles ManagedList[InventoryAssignmentSpec] `yaml:"inventoryRoles" json:"inventoryRoles,omitempty,omitzero" jsonschema:"description=Inventory roles the user gets on device groups. A list (additive: roles and assignments not listed are kept) or {mode: exact\\, items: [...]}: the listed roles are the user's full inventory access: on each listed group the roles are set to exactly the listed roles and the assignments on groups which are not listed are deleted (not allowed for the user running the sync)"`
 }
 
 // InventoryRoleScopes are the scopes of inventory role permissions
@@ -896,30 +895,28 @@ const (
 // UserIfMissingValues are the values of users[].ifMissing
 var UserIfMissingValues = []string{UserIfMissingCreate, UserIfMissingSkip, UserIfMissingFail}
 
-// Modes of a user's inventory roles (users[].inventoryRolesMode)
-const (
-	UserInventoryRolesAdditive = "additive"
-	UserInventoryRolesExact    = "exact"
-)
-
-// UserInventoryRolesModes are the values of users[].inventoryRolesMode
-var UserInventoryRolesModes = []string{UserInventoryRolesAdditive, UserInventoryRolesExact}
-
-// ExactInventoryRoles reports whether the listed inventory roles are the
-// user's full inventory access (inventoryRolesMode: exact)
-func (u UserSpec) ExactInventoryRoles() bool {
-	return strings.TrimSpace(u.InventoryRolesMode) == UserInventoryRolesExact
-}
-
-// UserWarnings reports user entries which are valid but likely a mistake: a
-// user with inventoryRolesMode exact and no inventoryRoles loses all of its
-// inventory access
+// UserWarnings reports entries which are valid but likely a mistake: an
+// empty list with mode exact removes everything (all inventory roles or
+// global roles of a user, all permissions of a global role)
 func (m *Manifest) UserWarnings() []string {
 	var warnings []string
 	for i, user := range m.Users {
-		if user.ExactInventoryRoles() && !user.Absent() && len(user.InventoryRoles) == 0 {
+		if user.Absent() {
+			continue
+		}
+		if user.InventoryRoles.Exact() && user.InventoryRoles.Len() == 0 {
 			warnings = append(warnings, fmt.Sprintf(
-				"users[%d]: inventoryRolesMode exact without inventoryRoles removes all inventory roles of %q", i, user.Username))
+				"users[%d].inventoryRoles: mode exact without items removes all inventory roles of %q", i, user.Username))
+		}
+		if user.GlobalRoles.Exact() && user.GlobalRoles.Len() == 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"users[%d].globalRoles: mode exact without items removes %q from all global roles", i, user.Username))
+		}
+	}
+	for i, role := range m.GlobalRoles {
+		if !role.Absent() && role.Permissions.Exact() && role.Permissions.Len() == 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"globalRoles[%d].permissions: mode exact without items removes all permissions of %q", i, role.Name))
 		}
 	}
 	return warnings
@@ -1291,19 +1288,20 @@ func (spec SmartFunctionSpec) waitTimeout() time.Duration {
 // after the asset definitions its composition allows as sub-assets).
 type DigitalTwinSpec struct {
 	// ManagedBy is a tag added to every definition the sync writes
-	ManagedBy string `yaml:"managedBy" json:"managedBy,omitempty" jsonschema:"description=Tag added to every definition written by the sync; required by prune to find the definitions the manifest owns,example=tenant-sync"`
+	ManagedBy string `yaml:"managedBy" json:"managedBy,omitempty" jsonschema:"description=Tag added to every definition written by the sync; required by mode exact to find the definitions the manifest owns,example=tenant-sync"`
 
-	// Prune deletes definitions tagged managedBy which the manifest no
+	// Mode exact deletes definitions tagged managedBy which the manifest no
 	// longer declares
-	Prune *bool `yaml:"prune" json:"prune,omitempty" jsonschema:"description=Delete definitions tagged managedBy which are no longer declared (requires managedBy; default false)"`
+	Mode string `yaml:"mode" json:"mode,omitempty" jsonschema:"description=additive (default) creates and updates the listed definitions; exact also deletes the definitions tagged managedBy which are not listed (requires managedBy; definitions without the tag are never deleted),enum=additive,enum=exact"`
 
 	PropertyDefinitions []DigitalTwinDefinitionSpec `yaml:"propertyDefinitions" json:"propertyDefinitions,omitempty" jsonschema:"description=Property definitions (matched by identifier and contexts): each entry is an inline definition or a source of definition files"`
 	AssetDefinitions    []DigitalTwinDefinitionSpec `yaml:"assetDefinitions" json:"assetDefinitions,omitempty" jsonschema:"description=Asset definitions (matched by identifier; their structure is described by composition): each entry is an inline definition or a source of definition files"`
 }
 
-// PruneEnabled reports whether pruning is enabled
-func (spec *DigitalTwinSpec) PruneEnabled() bool {
-	return spec != nil && spec.Prune != nil && *spec.Prune
+// Exact reports whether the definitions tagged managedBy which are not
+// listed are deleted (mode exact)
+func (spec *DigitalTwinSpec) Exact() bool {
+	return spec != nil && strings.TrimSpace(spec.Mode) == ListModeExact
 }
 
 // DigitalTwinDefinitionSpec is a property or asset definition declared
@@ -1942,24 +1940,26 @@ func (m *Manifest) Validate() error {
 		switch app.Owner {
 		case "", ApplicationOwnerSync:
 		case ApplicationOwnerTarget:
-			if app.Source == nil && len(app.Extensions) == 0 {
+			if app.Source == nil && app.Extensions.IsZero() {
 				errs = append(errs, fmt.Sprintf("applications[%d]: owner: target requires a source or extensions", i))
 			}
 		default:
 			errs = append(errs, fmt.Sprintf("applications[%d]: owner must be %s or %s, got %q", i, ApplicationOwnerSync, ApplicationOwnerTarget, app.Owner))
 		}
-		if len(app.Extensions) > 0 && !app.IsSubscribed() {
+		errs = append(errs, app.Extensions.validateMode(fmt.Sprintf("applications[%d].extensions", i))...)
+		if !app.Extensions.IsZero() && !app.IsSubscribed() {
 			errs = append(errs, fmt.Sprintf("applications[%d]: extensions can't be installed into an application with subscribed: false", i))
 		}
 		seen := map[string]bool{}
-		for j, ext := range app.Extensions {
+		for j, ext := range app.Extensions.Items {
+			item := app.Extensions.itemPath(fmt.Sprintf("applications[%d].extensions", i), j)
 			switch {
 			case strings.TrimSpace(ext.Name) == "":
-				errs = append(errs, fmt.Sprintf("applications[%d].extensions[%d]: name is required", i, j))
+				errs = append(errs, item+": name is required")
 			case seen[ext.Name]:
-				errs = append(errs, fmt.Sprintf("applications[%d].extensions[%d]: duplicate extension %q", i, j, ext.Name))
+				errs = append(errs, fmt.Sprintf("%s: duplicate extension %q", item, ext.Name))
 			case !ext.IsInstalled() && ext.Version != "":
-				errs = append(errs, fmt.Sprintf("applications[%d].extensions[%d]: version can't be used with installed: false", i, j))
+				errs = append(errs, item+": version can't be used with installed: false")
 			}
 			seen[ext.Name] = true
 		}
@@ -1988,9 +1988,13 @@ func (m *Manifest) Validate() error {
 			}
 			absentGlobalRoles[group.Name] = true
 		}
-		for j, permission := range group.Permissions {
+		errs = append(errs, group.Permissions.validateMode(fmt.Sprintf("globalRoles[%d].permissions", i))...)
+		if group.Permissions.Exact() && !group.Absent() && isBuiltinGlobalRole(group.Name) {
+			errs = append(errs, fmt.Sprintf("globalRoles[%d].permissions: %q is a built-in global role: its permissions can only be extended (remove mode exact)", i, group.Name))
+		}
+		for j, permission := range group.Permissions.Items {
 			if strings.TrimSpace(permission) == "" {
-				errs = append(errs, fmt.Sprintf("globalRoles[%d].permissions[%d]: permission must not be empty", i, j))
+				errs = append(errs, group.Permissions.itemPath(fmt.Sprintf("globalRoles[%d].permissions", i), j)+": permission must not be empty")
 			}
 		}
 	}
@@ -2088,9 +2092,8 @@ func (m *Manifest) Validate() error {
 		if user.IfMissing != "" && !slices.Contains(UserIfMissingValues, user.IfMissing) {
 			errs = append(errs, fmt.Sprintf("users[%d]: unknown ifMissing %q: supported values are %s", i, user.IfMissing, strings.Join(UserIfMissingValues, ", ")))
 		}
-		if user.InventoryRolesMode != "" && !slices.Contains(UserInventoryRolesModes, user.InventoryRolesMode) {
-			errs = append(errs, fmt.Sprintf("users[%d]: unknown inventoryRolesMode %q: supported values are %s", i, user.InventoryRolesMode, strings.Join(UserInventoryRolesModes, ", ")))
-		}
+		errs = append(errs, user.GlobalRoles.validateMode(fmt.Sprintf("users[%d].globalRoles", i))...)
+		errs = append(errs, user.InventoryRoles.validateMode(fmt.Sprintf("users[%d].inventoryRoles", i))...)
 		// An absent user may keep its other fields (they are ignored), so
 		// switching between the states is a one-line change. Its references
 		// to absent global roles, device groups and inventory roles are not
@@ -2100,17 +2103,18 @@ func (m *Manifest) Validate() error {
 		if user.SendPasswordResetEmail && user.CreatesMissing() && user.CreateEmail() == "" {
 			errs = append(errs, fmt.Sprintf("users[%d]: sendPasswordResetEmail requires email (or an email address as userName)", i))
 		}
-		for j, group := range user.GlobalRoles {
+		for j, group := range user.GlobalRoles.Items {
+			item := user.GlobalRoles.itemPath(fmt.Sprintf("users[%d].globalRoles", i), j)
 			switch {
 			case strings.TrimSpace(group) == "":
-				errs = append(errs, fmt.Sprintf("users[%d].globalRoles[%d]: global role must not be empty", i, j))
+				errs = append(errs, item+": global role must not be empty")
 			case absentGlobalRoles[group] && !absentUser:
-				errs = append(errs, fmt.Sprintf("users[%d].globalRoles[%d]: global role %q has state absent in globalRoles", i, j, group))
+				errs = append(errs, fmt.Sprintf("%s: global role %q has state absent in globalRoles", item, group))
 			}
 		}
-		assignedGroups := make(map[string]bool, len(user.InventoryRoles))
-		for j, assignment := range user.InventoryRoles {
-			prefix := fmt.Sprintf("users[%d].inventoryRoles[%d]", i, j)
+		assignedGroups := make(map[string]bool, user.InventoryRoles.Len())
+		for j, assignment := range user.InventoryRoles.Items {
+			prefix := user.InventoryRoles.itemPath(fmt.Sprintf("users[%d].inventoryRoles", i), j)
 			group := strings.TrimSpace(assignment.Group)
 			if group == "" {
 				errs = append(errs, prefix+": group is required")
@@ -2314,9 +2318,10 @@ func validateChildTenants(specs []ChildTenantSpec) []string {
 		if spec.SendPasswordResetEmail && strings.TrimSpace(spec.AdminEmail) == "" {
 			errs = append(errs, label+": sendPasswordResetEmail requires adminEmail")
 		}
-		for j, app := range spec.Applications {
+		errs = append(errs, spec.Applications.validateMode(label+".applications")...)
+		for j, app := range spec.Applications.Items {
 			if strings.TrimSpace(app) == "" {
-				errs = append(errs, fmt.Sprintf("%s.applications[%d]: application name must not be empty", label, j))
+				errs = append(errs, spec.Applications.itemPath(label+".applications", j)+": application name must not be empty")
 			}
 		}
 	}

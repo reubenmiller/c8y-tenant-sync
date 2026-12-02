@@ -232,6 +232,9 @@ func (s *Syncer) loadRoleModel(ctx context.Context, rules []GlobalRoleAssignment
 					u.roles[role] = true
 				}
 			}
+			for _, role := range planned.removedGlobalRoles {
+				delete(u.roles, role)
+			}
 		}
 	}
 
@@ -287,15 +290,21 @@ func (m *roleModel) apply(ctx context.Context, s *Syncer, index int, rule Global
 	}
 
 	var changes []roleChange
-	keptSync, keptListed := map[string][]string{}, map[string][]string{}
+	keptSync, keptListed, keptExact := map[string][]string{}, map[string][]string{}, map[string][]string{}
 	changedUsers := map[*roleModelUser]bool{}
 	for _, u := range m.users {
 		if m.absent[strings.ToLower(u.userName)] || !selector.matches(u, m) {
 			continue
 		}
 		outcome.matched++
+		declared := m.declared[strings.ToLower(u.userName)]
 		for _, role := range rule.Add {
-			if !u.roles[role] {
+			switch {
+			case u.roles[role]:
+			case declared.GlobalRoles.Exact() && !slices.Contains(declared.GlobalRoles.Items, role):
+				// The users section would remove it again on every run
+				keptExact[role] = append(keptExact[role], u.userName)
+			default:
 				changes = append(changes, roleChange{user: u, role: role, add: true, rule: index})
 				changedUsers[u] = true
 			}
@@ -307,12 +316,17 @@ func (m *roleModel) apply(ctx context.Context, s *Syncer, index int, rule Global
 			switch {
 			case m.isSyncUser(u):
 				keptSync[role] = append(keptSync[role], u.userName)
-			case slices.Contains(m.declared[strings.ToLower(u.userName)].GlobalRoles, role):
+			case slices.Contains(declared.GlobalRoles.Items, role):
 				keptListed[role] = append(keptListed[role], u.userName)
 			default:
 				changes = append(changes, roleChange{user: u, role: role, rule: index})
 				changedUsers[u] = true
 			}
+		}
+	}
+	for _, role := range rule.Add {
+		if names := keptExact[role]; len(names) > 0 {
+			outcome.kept = append(outcome.kept, fmt.Sprintf("not added %s to %d whose users[].globalRoles have mode exact without it (%s)", role, len(names), joinUserNames(names)))
 		}
 	}
 	for _, role := range rule.Remove {
@@ -549,8 +563,9 @@ func matchesAny(patterns []*regexp.Regexp, value string) bool {
 type pendingUser struct {
 	userName, email string
 	enabled         bool
-	// globalRoles are the global roles the user would be given
-	globalRoles []string
+	// globalRoles are the global roles the user would be given, and
+	// removedGlobalRoles the ones it would lose (mode exact)
+	globalRoles, removedGlobalRoles []string
 }
 
 // recordPendingUser keeps the planned state of a user in a dry run, so the
@@ -565,9 +580,10 @@ func (s *Syncer) recordPendingUser(spec UserSpec, plan userPlan) {
 		email = spec.CreateEmail()
 	}
 	pending.users[strings.ToLower(spec.Username)] = pendingUser{
-		userName:    spec.Username,
-		email:       email,
-		enabled:     spec.IsEnabled(),
-		globalRoles: plan.globalRoles,
+		userName:           spec.Username,
+		email:              email,
+		enabled:            spec.IsEnabled(),
+		globalRoles:        plan.globalRoles,
+		removedGlobalRoles: userGroupNames(plan.removeGlobalRoles),
 	}
 }

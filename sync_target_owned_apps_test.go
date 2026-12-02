@@ -24,7 +24,7 @@ func TestTargetOwnedApplicationExtensionsAreInstalledPerTarget(t *testing.T) {
 	spec := ApplicationSpec{
 		Name:       "devicemanagement",
 		Owner:      ApplicationOwnerTarget,
-		Extensions: []ApplicationExtensionSpec{{Name: "deployment-manager-ui"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "deployment-manager-ui"}}...),
 	}
 
 	s.activeTarget = &Target{TenantID: "t123"}
@@ -56,7 +56,7 @@ func TestManagementOwnedApplicationIsNotChanged(t *testing.T) {
 
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name:       "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{{Name: "my-widget-plugin"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin"}}...),
 	})
 	r := resultFor(t, s, SectionApplications)
 	assert.Equal(t, ActionFailed, r.Action)

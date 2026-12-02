@@ -72,10 +72,10 @@ func childTenantPlan(spec ChildTenantSpec) string {
 	if spec.ID != "" {
 		detail = "create with id " + spec.ID + " if missing, otherwise update company, contact and custom properties when they differ"
 	}
-	if len(spec.Applications) > 0 {
-		detail += "; subscribe: " + strings.Join(spec.Applications, ", ")
+	if spec.Applications.Len() > 0 {
+		detail += "; subscribe: " + strings.Join(spec.Applications.Items, ", ")
 	}
-	return detail
+	return detail + spec.Applications.describeMode("subscriptions")
 }
 
 // createChildTenant creates a missing tenant and subscribes its applications
@@ -114,9 +114,15 @@ func (s *Syncer) createChildTenant(ctx context.Context, spec ChildTenantSpec) {
 
 	// A new tenant gets the default subscriptions of the platform, which are
 	// unknown here: subscribe all declared applications (409 = subscribed)
-	subscribed, err := s.subscribeChildApplications(ctx, tenantID, spec.Applications, nil)
+	subscribed, err := s.subscribeChildApplications(ctx, tenantID, spec.Applications.Items, nil)
 	if len(subscribed) > 0 {
 		details = append(details, "subscribed: "+strings.Join(subscribed, ", "))
+	}
+	if err == nil && spec.Applications.Exact() {
+		// The default subscriptions of the new tenant are only known now
+		var unsubscribed []string
+		unsubscribed, err = s.unsubscribeUnlistedApplications(ctx, tenantID, spec.Applications.Items)
+		details = append(details, unsubscribed...)
 	}
 	if err != nil {
 		s.record(SectionTenants, spec.Domain, ActionFailed, strings.Join(details, "; "), err)
@@ -147,15 +153,23 @@ func (s *Syncer) updateChildTenant(ctx context.Context, spec ChildTenantSpec, ex
 		details = append(details, "updated "+strings.Join(sortedKeys(changes), ", "))
 	}
 
-	if len(spec.Applications) > 0 {
+	if !spec.Applications.IsZero() {
 		subs, known := s.tenantSubscriptions(ctx, tenantID, false)
 		if !known {
 			subs = nil
 		}
-		subscribed, err := s.subscribeChildApplications(ctx, tenantID, spec.Applications, subs)
+		subscribed, err := s.subscribeChildApplications(ctx, tenantID, spec.Applications.Items, subs)
 		if len(subscribed) > 0 {
 			action = ActionUpdated
 			details = append(details, "subscribed: "+strings.Join(subscribed, ", "))
+		}
+		if err == nil && spec.Applications.Exact() {
+			var unsubscribed []string
+			unsubscribed, err = s.unsubscribeUnlistedApplications(ctx, tenantID, spec.Applications.Items)
+			if len(unsubscribed) > 0 {
+				action = ActionUpdated
+				details = append(details, unsubscribed...)
+			}
 		}
 		if err != nil {
 			s.record(SectionTenants, spec.Domain, ActionFailed, strings.Join(details, "; "), err)
@@ -194,6 +208,59 @@ func (s *Syncer) subscribeChildApplications(ctx context.Context, tenantID string
 		}
 	}
 	return subscribed, nil
+}
+
+// unsubscribeUnlistedApplications unsubscribes the tenant from the
+// applications which are not listed (mode exact) and returns the details of
+// the changes. Applications owned by the tenant itself are not
+// subscriptions it can lose, and the credentials application of the targets
+// section is kept so later runs can still reach the tenant. An application
+// whose subscription only its owner tenant can change is reported and kept.
+func (s *Syncer) unsubscribeUnlistedApplications(ctx context.Context, tenantID string, names []string) ([]string, error) {
+	listed := make(map[string]bool, len(names))
+	for _, name := range names {
+		listed[strings.TrimSpace(name)] = true
+	}
+	subs, known := s.tenantSubscriptions(ctx, tenantID, false)
+	if !known {
+		return nil, fmt.Errorf("mode exact: could not list the subscriptions of tenant %s, so none are removed", tenantID)
+	}
+	var unsubscribed, notes []string
+	for _, app := range subs {
+		if listed[app.Name] || app.OwnerTenant == tenantID || s.isCredentialsApplication(app.Name) {
+			continue
+		}
+		result := s.Client.Applications.Unsubscribe(ctx, tenantID, app.ID)
+		if result.Err != nil {
+			if note, skip := s.foreignOwnerSkip(ctx, result.Err, app.OwnerTenant, tenantID, "unsubscribe"); skip {
+				notes = append(notes, fmt.Sprintf("kept %q: %s", app.Name, note))
+				continue
+			}
+			return append(unsubscribedDetail(unsubscribed), notes...), fmt.Errorf("unsubscribe %q: %w", app.Name, result.Err)
+		}
+		delete(s.subscriptionCache, tenantID)
+		unsubscribed = append(unsubscribed, app.Name)
+	}
+	return append(unsubscribedDetail(unsubscribed), notes...), nil
+}
+
+// unsubscribedDetail describes the applications unsubscribed in mode exact
+func unsubscribedDetail(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	return []string{"unsubscribed (not listed, mode exact): " + strings.Join(names, ", ")}
+}
+
+// isCredentialsApplication reports whether the application provides the
+// credentials of the targets section (the named or default placeholder
+// microservice, or a temporary one)
+func (s *Syncer) isCredentialsApplication(name string) bool {
+	if name == DefaultCredentialsApplication || (s.credentialsApplication != "" && name == s.credentialsApplication) {
+		return true
+	}
+	_, temporary := temporaryApplicationCreated(name)
+	return temporary
 }
 
 // childTenantCreateBody builds the create request body of a tenant

@@ -61,10 +61,10 @@ func (e *Exporter) users(ctx context.Context) ([]UserSpec, error) {
 			disabled := false
 			spec.Enabled = &disabled
 		}
-		if spec.GlobalRoles, err = e.userGlobalRoles(ctx, user.ID()); err != nil {
+		if spec.GlobalRoles.Items, err = e.userGlobalRoles(ctx, user.ID()); err != nil {
 			return nil, fmt.Errorf("user %q: %w", spec.Username, err)
 		}
-		if spec.InventoryRoles, err = e.userInventoryRoles(ctx, user.ID(), spec.Username, roleNames, index); err != nil {
+		if spec.InventoryRoles.Items, err = e.userInventoryRoles(ctx, user.ID(), spec.Username, roleNames, index); err != nil {
 			return nil, fmt.Errorf("user %q: %w", spec.Username, err)
 		}
 		specs = append(specs, spec)

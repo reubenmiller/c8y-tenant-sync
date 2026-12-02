@@ -25,7 +25,7 @@ type roleDelete struct {
 
 // DeleteInventoryRoles deletes the inventory roles with state absent. It runs
 // after the users section, so the roles which the manifest revokes in the same
-// run (inventoryRolesMode: exact) no longer count as assigned.
+// run (inventoryRoles mode exact) no longer count as assigned.
 //
 // Cumulocity refuses to delete a role which is still assigned to a user. The
 // role then fails with the users and device groups which still have it, so

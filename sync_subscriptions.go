@@ -17,6 +17,7 @@ import (
 
 // subscribedApplication is an application a tenant is subscribed to
 type subscribedApplication struct {
+	ID          string
 	Name        string
 	Type        string
 	OwnerTenant string
@@ -49,6 +50,7 @@ func (s subscriptions) findOwned(name, appType, owner string) (subscribedApplica
 
 func subscribedFromApplication(app jsonmodels.Application) subscribedApplication {
 	return subscribedApplication{
+		ID:          app.ID(),
 		Name:        app.Name(),
 		Type:        app.Type(),
 		OwnerTenant: app.Get("owner.tenant.id").String(),

@@ -260,7 +260,7 @@ func TestGlobalRoleAssignmentsNeverRemovesFromSyncUserOrListedRole(t *testing.T)
 	)
 	s := newFakeSyncer(t, rt.f)
 	rules := []GlobalRoleAssignmentSpec{{Name: "retire", Users: &UserSelectorSpec{}, Remove: []string{"Operators"}}}
-	declared := []UserSpec{{Username: "alice", GlobalRoles: []string{"Operators"}}}
+	declared := []UserSpec{{Username: "alice", GlobalRoles: AdditiveList([]string{"Operators"}...)}}
 
 	require.NoError(t, s.SyncGlobalRoleAssignments(context.Background(), rules, nil, declared))
 	r := resultFor(t, s, SectionGlobalRoleAssignments)
@@ -269,6 +269,30 @@ func TestGlobalRoleAssignmentsNeverRemovesFromSyncUserOrListedRole(t *testing.T)
 	assert.True(t, rt.has("tenant-sync", "Operators"))
 	assert.True(t, rt.has("alice", "Operators"))
 	assert.False(t, rt.has("bob", "Operators"))
+}
+
+func TestGlobalRoleAssignmentsNeverAddsRoleExcludedByExactUser(t *testing.T) {
+	rt := newRoleTenant(t, []string{"readers", "operators"},
+		fakeTenantUser{name: "alice", enabled: true},
+		fakeTenantUser{name: "bob", enabled: true},
+		fakeTenantUser{name: "carol", enabled: true},
+	)
+	s := newFakeSyncer(t, rt.f)
+	rules := []GlobalRoleAssignmentSpec{{Name: "everyone reads", Users: &UserSelectorSpec{}, Add: []string{"readers"}}}
+	declared := []UserSpec{
+		// The users section would remove readers again on every run
+		{Username: "alice", GlobalRoles: ExactList("operators")},
+		// An exact list which names the role does not block it
+		{Username: "bob", GlobalRoles: ExactList("operators", "readers")},
+	}
+
+	require.NoError(t, s.SyncGlobalRoleAssignments(context.Background(), rules, nil, declared))
+	r := resultFor(t, s, SectionGlobalRoleAssignments)
+	require.NoError(t, r.Err)
+	assert.Equal(t, "3 users matched; added readers to 2 (bob, carol); not added readers to 1 whose users[].globalRoles have mode exact without it (alice)", r.Detail)
+	assert.False(t, rt.has("alice", "readers"))
+	assert.True(t, rt.has("bob", "readers"))
+	assert.True(t, rt.has("carol", "readers"))
 }
 
 func TestGlobalRoleAssignmentsSkipsAbsentUsers(t *testing.T) {
@@ -346,7 +370,7 @@ func TestGlobalRoleAssignmentsDryRunIncludesPlannedUsers(t *testing.T) {
 	s := &Syncer{DryRun: true, DryRunReader: client, Resolver: NewSourceResolver(t.TempDir(), t.TempDir(), false)}
 
 	userSpecs := []UserSpec{
-		{Username: "new-admin@example.com", GlobalRoles: []string{"admins"}},
+		{Username: "new-admin@example.com", GlobalRoles: AdditiveList([]string{"admins"}...)},
 		{Username: "alice"},
 	}
 	globalRoles := []GlobalRoleSpec{{Name: "Reports"}}

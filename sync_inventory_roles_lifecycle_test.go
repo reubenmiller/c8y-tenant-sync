@@ -318,9 +318,8 @@ func TestSyncInventoryRoleDeletedAfterUsersRevokeIt(t *testing.T) {
 	manifest := &Manifest{
 		InventoryRoles: []InventoryRoleSpec{{Name: "Legacy viewer", State: InventoryRoleStateAbsent}},
 		Users: []UserSpec{{
-			Username:           "berlin-ops@example.com",
-			InventoryRolesMode: UserInventoryRolesExact,
-			InventoryRoles:     []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}},
+			Username:       "berlin-ops@example.com",
+			InventoryRoles: ExactList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Site operator"}}}...),
 		}},
 	}
 	require.NoError(t, s.applyTarget(context.Background(), context.Background(), manifest, nil))
@@ -418,10 +417,10 @@ func TestSyncUsersDryRunRenamedRole(t *testing.T) {
 	}))
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username: "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator"}},
 			{Group: "Plant Paris", Roles: []string{"Site operator"}},
-		},
+		}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)
@@ -444,7 +443,7 @@ func TestSyncUsersDryRunRemovedRoleNotFound(t *testing.T) {
 	require.NoError(t, s.SyncInventoryRoles(context.Background(), []InventoryRoleSpec{{Name: "Legacy viewer", State: "absent"}}))
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:       "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Legacy viewer"}}},
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{{Group: "Plant Berlin", Roles: []string{"Legacy viewer"}}}...),
 	}}))
 
 	r := resultFor(t, s, SectionUsers)

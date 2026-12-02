@@ -110,8 +110,8 @@ users:
 	assert.Equal(t, "Site operator", manifest.InventoryRoles[0].Name)
 	assert.Equal(t, "OPERATION:c8y_Restart:*", manifest.InventoryRoles[0].Permissions[1].Key(), "ALL is an alias of *")
 	assert.Equal(t, "ALARM:*:ADMIN", manifest.InventoryRoles[0].Permissions[0].Key(), "type defaults to *")
-	require.Len(t, manifest.Users[0].InventoryRoles, 1)
-	assert.Equal(t, []string{"Site operator", "Existing role"}, manifest.Users[0].InventoryRoles[0].Roles,
+	require.Equal(t, 1, manifest.Users[0].InventoryRoles.Len())
+	assert.Equal(t, []string{"Site operator", "Existing role"}, manifest.Users[0].InventoryRoles.Items[0].Roles,
 		"roles not declared in the manifest are allowed")
 }
 
@@ -175,10 +175,10 @@ func TestSyncInventoryRolesDryRunWithoutSession(t *testing.T) {
 	require.NoError(t, s.SyncInventoryRoles(context.Background(), []InventoryRoleSpec{siteOperatorSpec, {Name: "Empty"}}))
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username: "berlin-ops@example.com",
-		InventoryRoles: []InventoryAssignmentSpec{
+		InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 			{Group: "Plant Berlin", Roles: []string{"Site operator"}},
 			{Group: "Europe/Plant Paris", Roles: []string{"Site operator", "Reader"}},
-		},
+		}...),
 	}}))
 
 	require.Len(t, s.Results, 3)
@@ -295,7 +295,7 @@ func syncBerlinOps(t *testing.T, f *fakeC8y, assignments ...InventoryAssignmentS
 	s := newFakeSyncer(t, f)
 	require.NoError(t, s.SyncUsers(context.Background(), []UserSpec{{
 		Username:       "berlin-ops@example.com",
-		InventoryRoles: assignments,
+		InventoryRoles: AdditiveList(assignments...),
 	}}))
 	return resultFor(t, s, SectionUsers)
 }

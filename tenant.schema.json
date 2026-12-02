@@ -149,10 +149,10 @@
         "owner": {
           "type": "string",
           "enum": [
-            "sync",
+            "current",
             "target"
           ],
-          "description": "Which tenant owns the web application which the source is uploaded to and the extensions are installed into: sync (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target)"
+          "description": "Which tenant owns the web application which the source is uploaded to and the extensions are installed into: current (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target)"
         },
         "extensions": {
           "$ref": "#/$defs/ManagedListOfApplicationExtensionSpec",

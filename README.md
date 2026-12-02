@@ -1137,7 +1137,7 @@ On each run:
 
 Uploading a new archive replaces the application binary only. The extensions installed into the application (through the Administration application or the `extensions` of the entry) are stored in the application `config` and are kept.
 
-The source must resolve to exactly one zip file; narrow it down with `github.assets` and `github.tags` (the repository publishes several release lines, such as `v1023.*` and `v1025.*`). By default the copy is owned by the tenant running the sync, so with a [targets section](#target-tenants) it is created once in that tenant and only the subscription is applied to the target tenants.
+The source must resolve to exactly one zip file; narrow it down with `github.assets` and `github.tags` (the repository publishes several release lines, such as `v1023.*` and `v1025.*`). By default (`owner: current`) the copy is owned by the tenant running the sync, so with a [targets section](#target-tenants) it is created once in that tenant and only the subscription is applied to the target tenants.
 
 Set `owner: target` to give each target tenant its own copy instead. The copy is then created, upgraded and subscribed inside each target tenant, with the credentials of the target, and the `extensions` of the entry are installed into each copy. Each target can then change its copy (for example install more plugins in the Administration application) without affecting the other targets:
 

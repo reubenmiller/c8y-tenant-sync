@@ -76,7 +76,7 @@ func TestApplicationOwnerValidation(t *testing.T) {
 	spec.Owner = "tenant"
 	err := (&Manifest{Applications: []ApplicationSpec{spec}}).Validate()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `owner must be sync or target, got "tenant"`)
+	assert.Contains(t, err.Error(), `owner must be current or target, got "tenant"`)
 
 	err = (&Manifest{Applications: []ApplicationSpec{{Name: "cockpit", Owner: ApplicationOwnerTarget}}}).Validate()
 	require.Error(t, err)

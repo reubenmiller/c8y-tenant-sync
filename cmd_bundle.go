@@ -38,6 +38,12 @@ must be in the manifest directory or below it.`,
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeManifestFiles,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// --output is checked here rather than with MarkFlagRequired: cobra lists
+			// required flags among the argument completions, and mixed with the
+			// yaml/yml extension filter that breaks shell completion
+			if output == "" {
+				return fmt.Errorf(`required flag "output" not set`)
+			}
 			if manifestFlag != "" && len(args) > 0 {
 				return fmt.Errorf("specify the manifest either with -f or as an argument, not both")
 			}
@@ -54,7 +60,6 @@ must be in the manifest directory or below it.`,
 	cmd.Flags().StringVarP(&manifestFlag, "manifest", "f", "", "Path to the tenant manifest file (default: tenant.yaml)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Bundle file to write (.tar.gz, .tgz or .zip)")
 	cmd.Flags().StringArrayVar(&extra, "add", nil, "Also add a file or directory (e.g. scripts used by hooks); repeatable")
-	_ = cmd.MarkFlagRequired("output")
 	_ = cmd.RegisterFlagCompletionFunc("manifest", completeManifestFiles)
 	return cmd
 }

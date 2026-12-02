@@ -57,6 +57,10 @@ type DeploymentSpec struct {
 	// State is present (the default) or absent
 	State string `yaml:"state" json:"state,omitempty" jsonschema:"description=present (default) creates or updates the deployment; absent deletes the deployment and all its versions if it exists (an absent entry may keep its other fields: they are ignored),enum=present,enum=absent"`
 
+	// RenamedFrom are previous keys: a key can not be changed, so the
+	// deployment is recreated under the new key and the old one deleted
+	RenamedFrom []string `yaml:"renamedFrom" json:"renamedFrom,omitempty" jsonschema:"description=Previous keys of the deployment. A key can not be changed\\, so when no deployment has the key but one has a previous key\\, it is created under the new key with the settings and versions of the old one (settings and versions in the manifest win) and the old one is deleted; when the key exists already\\, the deployments with a previous key are deleted. Devices which poll the old key have to poll the new one,example=linux-fleet-old"`
+
 	Name        string `yaml:"name" json:"name,omitempty" jsonschema:"description=Name of the deployment shown in the UI (required unless state is absent),example=Linux fleet"`
 	Description string `yaml:"description" json:"description,omitempty" jsonschema:"description=Description of the deployment (left alone when omitted)"`
 
@@ -157,6 +161,7 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 	}
 	var errs []string
 	keys := map[string]bool{}
+	renamedFrom := map[string]string{} // previous key -> deployment key
 	errs = append(errs, spec.Deployments.validateMode("deploymentManager.deployments")...)
 	for i, deployment := range spec.Deployments.Items {
 		label := spec.Deployments.itemPath("deploymentManager.deployments", i)
@@ -174,6 +179,18 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 		}
 		if deployment.Absent() {
 			continue
+		}
+		for j, previous := range deployment.RenamedFrom {
+			previousLabel := fmt.Sprintf("%s.renamedFrom[%d]", label, j)
+			switch {
+			case !deploymentKeyPattern.MatchString(previous):
+				errs = append(errs, fmt.Sprintf("%s: key %q may only contain letters, digits, _ and - (at most 128 characters)", previousLabel, previous))
+			case previous == deployment.Key:
+				errs = append(errs, fmt.Sprintf("%s: %q is the key of the deployment itself", previousLabel, previous))
+			case renamedFrom[previous] != "":
+				errs = append(errs, fmt.Sprintf("%s: %q is a previous key of deployment %q too", previousLabel, previous, renamedFrom[previous]))
+			}
+			renamedFrom[previous] = deployment.Key
 		}
 		if strings.TrimSpace(deployment.Name) == "" {
 			errs = append(errs, label+": name is required")
@@ -234,6 +251,11 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 			} else if deployment.Versions.Exact() && !versions[deployment.ActiveVersion] {
 				errs = append(errs, fmt.Sprintf("%s.activeVersion: version %q is not listed (versions has mode exact)", label, deployment.ActiveVersion))
 			}
+		}
+	}
+	for i, deployment := range spec.Deployments.Items {
+		if owner := renamedFrom[deployment.Key]; owner != "" && !deployment.Absent() {
+			errs = append(errs, fmt.Sprintf("%s: key %q is a previous key of deployment %q (renamedFrom), which would delete it", spec.Deployments.itemPath("deploymentManager.deployments", i), deployment.Key, owner))
 		}
 	}
 	return errs

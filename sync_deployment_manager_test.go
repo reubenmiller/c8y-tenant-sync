@@ -1032,3 +1032,126 @@ func TestDeploymentManagerEmptyExactWarning(t *testing.T) {
 	m.DeploymentManager.Deployments = ExactList(DeploymentSpec{Key: "fleet"})
 	assert.Empty(t, m.UserWarnings())
 }
+
+func addOldDeployment(f *fakeDeploymentManager) {
+	f.addDeployment(map[string]any{
+		"key": "old", "name": "Old", "description": "the fleet", "gateController": "stepped",
+		"priorityResolution": 1000, "status": "PAUSED", "statusReason": "on hold",
+		"gateConfiguration": map[string]any{"activeStepId": "canary", "steps": []any{
+			map[string]any{"id": "canary", "threshold": 10, "opened": true},
+		}},
+		"safetyConditions": []any{map[string]any{"type": "MAX_ERROR_RATE", "value": 0.2, "action": "STOP", "enabled": true}},
+	})
+	f.addState("old", map[string]any{"version": "1.0", "status": targetStatePublished, "description": "first", "modules": []any{softwareModule("1.0")}})
+	f.addState("old", map[string]any{"version": "1.1", "status": targetStatePublished, "modules": []any{softwareModule("1.1")}})
+	f.addState("old", map[string]any{"version": "2.0", "status": targetStateDraft, "modules": []any{softwareModule("2.0-rc")}})
+	f.deployments["old"]["activeTargetStateVersion"] = "1.0" // rolled back
+}
+
+func TestSyncDeploymentManagerRename(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	addOldDeployment(f)
+	spec := DeploymentSpec{
+		Key: "new", RenamedFrom: []string{"old"}, Name: "New", GateController: "stepped",
+		Versions: AdditiveList(DeploymentVersionSpec{Version: "2.0", Draft: true, Modules: []map[string]any{softwareModule("2.0")}}),
+	}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: AdditiveList(spec)}))
+	results := dmResults(s)
+	r := results["new"]
+	require.Equal(t, ActionCreated, r.Action, r.Err)
+	assert.Equal(t, "renamed from old (copied 2 version(s): 1.0, 1.1); devices which poll old must poll new to take part in the rollout", r.Detail)
+	assert.Equal(t, ActionDeleted, results["old"].Action, results["old"].Err)
+	assert.Equal(t, "renamed to new", results["old"].Detail)
+	assert.NotContains(t, f.deployments, "old")
+
+	// The settings the manifest leaves out are kept, without the gate progress
+	d := f.deployments["new"]
+	assert.Equal(t, "New", d["name"])
+	assert.Equal(t, "the fleet", d["description"])
+	assert.Equal(t, float64(1000), d["priorityResolution"])
+	assert.Equal(t, "PAUSED", d["status"])
+	assert.Equal(t, "on hold", d["statusReason"])
+	assert.Equal(t, map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": float64(10)}}}, d["gateConfiguration"])
+	assert.Equal(t, []any{map[string]any{"type": "MAX_ERROR_RATE", "value": 0.2, "action": "STOP", "enabled": true}}, d["safetyConditions"])
+
+	// The versions are copied (the manifest's draft wins) and the old
+	// active version stays active
+	assert.Equal(t, "first", f.state("new", "1.0")["description"])
+	assert.Equal(t, targetStatePublished, f.state("new", "1.1")["status"])
+	assert.Equal(t, targetStateDraft, f.state("new", "2.0")["status"])
+	draft := f.state("new", "2.0")["modules"].([]any)[0].(map[string]any)["payload"].(map[string]any)["software"].([]any)[0]
+	assert.Equal(t, "2.0", draft.(map[string]any)["version"])
+	assert.Equal(t, "1.0", d["activeTargetStateVersion"])
+
+	// A second run has nothing to do
+	s.Results = nil
+	f.writes = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: AdditiveList(spec)}))
+	assert.Empty(t, f.writes)
+}
+
+func TestSyncDeploymentManagerRenameWhenTheNewKeyExists(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	addOldDeployment(f)
+	f.addDeployment(map[string]any{"key": "new", "name": "New", "gateController": "stepped"})
+
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ExactList(DeploymentSpec{
+		Key: "new", RenamedFrom: []string{"old", "never-existed"}, Name: "New", GateController: "stepped",
+	})}))
+	results := dmResults(s)
+	assert.Equal(t, ActionUnchanged, results["new"].Action, results["new"].Err)
+	assert.Equal(t, ActionDeleted, results["old"].Action, results["old"].Err)
+	assert.Equal(t, "renamed to new, which exists already", results["old"].Detail)
+	// Deleted once, not again by mode exact
+	assert.Equal(t, []string{"DELETE /old"}, f.writes)
+}
+
+func TestSyncDeploymentManagerRenameAmbiguous(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	addOldDeployment(f)
+	f.addDeployment(map[string]any{"key": "older", "name": "Older", "gateController": "stepped"})
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: AdditiveList(DeploymentSpec{
+		Key: "new", RenamedFrom: []string{"older", "old"}, Name: "New", GateController: "stepped",
+	})}))
+	r := dmResults(s)["new"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "several previous keys exist (older, old)")
+	assert.Empty(t, f.writes)
+}
+
+func TestSyncDeploymentManagerRenameDryRun(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	addOldDeployment(f)
+	s.DryRun, s.DryRunReader, s.Client = true, s.Client, nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: AdditiveList(DeploymentSpec{
+		Key: "new", RenamedFrom: []string{"old"}, Name: "New", GateController: "stepped",
+	})}))
+	assert.Empty(t, f.writes)
+	results := dmResults(s)
+	for item, r := range results {
+		assert.Equal(t, ActionPlanned, r.Action, "%s: %v", item, r.Err)
+	}
+	assert.Equal(t, "create, renamed from old (copied 3 version(s): 1.0, 1.1, 2.0); 1.0 stays the active version; devices which poll old must poll new to take part in the rollout", results["new"].Detail)
+	assert.Equal(t, "delete (renamed to new)", results["old"].Detail)
+}
+
+func TestValidateDeploymentRenamedFrom(t *testing.T) {
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: AdditiveList(
+		DeploymentSpec{Key: "a", Name: "A", GateController: "stepped", RenamedFrom: []string{"a", "bad.key", "shared"}},
+		DeploymentSpec{Key: "b", Name: "B", GateController: "stepped", RenamedFrom: []string{"shared"}},
+		DeploymentSpec{Key: "c", Name: "C", GateController: "stepped", RenamedFrom: []string{"d"}},
+		DeploymentSpec{Key: "d", Name: "D", GateController: "stepped"},
+		// absent entries may keep their fields
+		DeploymentSpec{Key: "e", State: DeploymentStateAbsent, RenamedFrom: []string{"e"}},
+	)})
+	joined := strings.Join(errs, "\n")
+	for _, want := range []string{
+		`deployments[0].renamedFrom[0]: "a" is the key of the deployment itself`,
+		`deployments[0].renamedFrom[1]: key "bad.key" may only contain`,
+		`deployments[1].renamedFrom[0]: "shared" is a previous key of deployment "a" too`,
+		`deployments[3]: key "d" is a previous key of deployment "c" (renamedFrom), which would delete it`,
+	} {
+		assert.Contains(t, joined, want)
+	}
+	assert.NotContains(t, joined, "deployments[4]")
+}

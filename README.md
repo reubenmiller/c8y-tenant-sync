@@ -2520,6 +2520,12 @@ deploymentManager:
 ```
 
 - **Settings** (`name`, `description`, `gateController`, `allowClientSuppliedPriority`, `status`, `statusReason`, `safetyConditions`) are only updated when they are set and differ. `status` is left alone when omitted, so a rollout which the emergency stop service paused stays paused.
+- **Renaming**: a key can not be changed (it also names the `c8y_Deployment_<key>` fragments of the devices), so list the previous keys in `renamedFrom`:
+  ```yaml
+  - key: linux-fleet
+    renamedFrom: [linux-fleet-old]
+  ```
+  When no deployment has `key` but one has a previous key, the deployment is created under the new key with the settings of the old one which the manifest leaves out (description, gate configuration without its progress, safety conditions, priority resolution, status) and with its versions which the manifest doesn't list (copied as they were stored, drafts as drafts). The old active version stays active unless `activeVersion` says otherwise. Then the old deployment is deleted; it is kept when anything of the rename failed. When the new key exists already (for example it was created again by hand), the deployments with a previous key are simply deleted. Several existing previous keys fail as ambiguous. Devices keep the fragments of the old key: they have to poll the new key to take part in the rollout, and they start it again.
 - **`priorityResolution`** can never change after the deployment is created. An existing deployment with another value fails instead of being changed.
 - **Step thresholds** of the `stepped` gate controller can be percentages of `priorityResolution` (`30%`, `12.5%`). They are converted to the number of priorities, rounded to the nearest, with the resolution of the manifest, the existing deployment's (it never changes), or the API default of 10000 for a new deployment. `100%` is always the whole resolution. A plain number is the number of priorities. Other gate controllers get their configuration as it is written.
 - **Precondition durations** of the `stepped` gate controller, such as `minTimeInStep`, can be written as `30s`, `5m`, `1h30m`, `2d` or `1d12h` as well as ISO 8601 (`PT5M`). They are converted to ISO 8601 before the configuration is compared and written.

@@ -79,13 +79,33 @@ func (s *Syncer) SyncDeploymentManager(ctx context.Context, spec *DeploymentMana
 	for _, deployment := range spec.Deployments.Items {
 		listed[deployment.Key] = true
 		current, found := existing[deployment.Key]
-		switch {
-		case deployment.Absent():
+		if deployment.Absent() {
 			s.deleteDeployment(ctx, deployment, found, "")
-		case !found:
-			s.createDeployment(ctx, reader, deployment)
-		default:
-			s.updateDeployment(ctx, reader, deployment, current)
+			continue
+		}
+		// Previous keys are handled here, not by mode exact
+		for _, previous := range deployment.RenamedFrom {
+			listed[previous] = true
+		}
+		if !found {
+			oldKey, err := renameSource(deployment, existing)
+			switch {
+			case err != nil:
+				s.record(SectionDeploymentManager, deployment.Key, ActionFailed, "renamedFrom", err)
+			case oldKey != "":
+				s.renameDeployment(ctx, reader, deployment, oldKey, existing[oldKey])
+			default:
+				s.createDeployment(ctx, reader, deployment)
+			}
+			continue
+		}
+		s.updateDeployment(ctx, reader, deployment, current)
+		// The deployment exists under its key already (e.g. it was created
+		// again by hand): the deployments under its previous keys go
+		for _, previous := range deployment.RenamedFrom {
+			if _, ok := existing[previous]; ok {
+				s.deleteDeployment(ctx, DeploymentSpec{Key: previous}, true, "renamed to "+deployment.Key+", which exists already")
+			}
 		}
 	}
 
@@ -705,18 +725,7 @@ func exportDeploymentManager(ctx context.Context, client *api.Client) (*Deployme
 		if config, ok := item.Get("gateConfiguration").Value().(map[string]any); ok && len(config) > 0 {
 			deployment.GateConfiguration = integralNumbers(withoutGateRuntimeFields(config)).(map[string]any)
 		}
-		for _, condition := range item.Get("safetyConditions").Array() {
-			c := DeploymentSafetyConditionSpec{
-				Type:   condition.Get("type").String(),
-				Value:  condition.Get("value").Float(),
-				Action: condition.Get("action").String(),
-			}
-			if enabled := condition.Get("enabled"); enabled.Exists() && !enabled.Bool() {
-				disabled := false
-				c.Enabled = &disabled
-			}
-			deployment.SafetyConditions = append(deployment.SafetyConditions, c)
-		}
+		deployment.SafetyConditions = safetyConditionsOf(item)
 
 		versions, order, err := listTargetStates(ctx, client, key)
 		if err != nil {

@@ -552,6 +552,16 @@
           ],
           "description": "present (default) creates or updates the deployment; absent deletes the deployment and all its versions if it exists (an absent entry may keep its other fields: they are ignored)"
         },
+        "renamedFrom": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "linux-fleet-old"
+            ]
+          },
+          "type": "array",
+          "description": "Previous keys of the deployment. A key can not be changed, so when no deployment has the key but one has a previous key, it is created under the new key with the settings and versions of the old one (settings and versions in the manifest win) and the old one is deleted; when the key exists already, the deployments with a previous key are deleted. Devices which poll the old key have to poll the new one"
+        },
         "name": {
           "type": "string",
           "description": "Name of the deployment shown in the UI (required unless state is absent)",

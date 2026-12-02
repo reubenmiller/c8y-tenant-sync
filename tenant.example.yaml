@@ -268,6 +268,16 @@ applications:
       - name: old-widget-plugin
         installed: false
 
+  # A web application which was renamed: when no tenant-owned application has
+  # the name but one has a previous name, that one is renamed in place
+  # (keeping its binaries, extensions and subscriptions) instead of creating
+  # a second application. key and contextPath, when set, are kept in sync on
+  # every run, so changing contextPath moves the application
+  # - name: acme-portal
+  #   renamedFrom: [portal]
+  #   contextPath: acme-portal
+  #   source: {path: ./build/acme-portal-1.4.0.zip}
+
 # Create a tree of device groups (regions, sites, production lines, ...). A
 # group is identified by its name within its parent; missing groups are created
 # and linked to their parent as child assets. description and fragments are

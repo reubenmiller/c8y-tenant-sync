@@ -303,6 +303,9 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			} else if entry.source != nil {
 				detail = "create/upload if missing, then subscribe"
 			}
+			if entry.subscribed && entry.hosted != nil {
+				detail += plannedApplicationIdentity(*entry.hosted)
+			}
 			if entry.subscribed && entry.hosted == nil && entry.source != nil && entry.keepBinaries > 0 {
 				detail += fmt.Sprintf("; keep the newest %d binaries", entry.keepBinaries)
 			}
@@ -377,6 +380,11 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			isSubscribed = isSubscribed && subscribed.OwnerTenant == s.appOwners[entry.name]
 			if !isSubscribed {
 				_, isSubscribed = subs.findOwned(entry.name, entry.appType, s.appOwners[entry.name])
+			}
+			if previous := s.appRenames[entry.name]; !isSubscribed && previous != "" {
+				// The subscriptions were read before the application was
+				// renamed in this run
+				_, isSubscribed = subs.findOwned(previous, entry.appType, s.appOwners[entry.name])
 			}
 		}
 		if known && isSubscribed {

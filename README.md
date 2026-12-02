@@ -1348,7 +1348,7 @@ applications:
 
 On each run:
 
-- Only an application owned by the tenant running the sync counts as existing. The built-in `devicemanagement` application owned by the `management` tenant is left alone, and a tenant-owned copy with the same name and context path is created. That copy then replaces the subscribed application for the tenant. Its key defaults to `<tenant>-<name>-application-key`, since the built-in application already uses `<name>-application-key`; set `key` to choose another. The key is only used when the copy is created. Like any manifest value it can use environment variables, for example `key: ${C8Y_TENANT}-dm-key` (c8y passes `C8Y_TENANT` to the extension; set it yourself when running the binary directly, otherwise the reference is left as written).
+- Only an application owned by the tenant running the sync counts as existing. The built-in `devicemanagement` application owned by the `management` tenant is left alone, and a tenant-owned copy with the same name and context path is created. That copy then replaces the subscribed application for the tenant. Its key defaults to `<tenant>-<name>-application-key`, since the built-in application already uses `<name>-application-key`; set `key` to choose another. An explicit `key` is kept in sync on every run (see [renaming web applications](#renaming-web-applications-and-changing-keys)). Like any manifest value it can use environment variables, for example `key: ${C8Y_TENANT}-dm-key` (c8y passes `C8Y_TENANT` to the extension; set it yourself when running the binary directly, otherwise the reference is left as written).
 - The copy inherits the `description` of the application it replaces. The inherited description is set when the copy is created, or filled in when the copy has none, but never overwrites a description changed afterwards (for example in the UI). Set `description` in the entry to use your own; an explicit description is kept in sync on every run.
 - The release is listed without downloading it and its version (from the asset filename such as `devicemanagement-1025.15.3.zip`, otherwise the release tag) is compared with the `manifest.version` of the application. The archive is only downloaded and uploaded when the versions differ, so a scheduled run picks up new releases without `--force`:
 
@@ -1390,6 +1390,38 @@ The `management` tenant owns the built-in applications which every tenant uses. 
 ```
   ✗ [applications] devicemanagement (failed): the web application "devicemanagement" would be owned by the management tenant, which owns the built-in applications used by every tenant of the platform: set owner: target to give each target tenant its own copy instead
 ```
+
+#### Renaming web applications and changing keys
+
+A web application is identified by its name. To rename one without creating a second application, list its previous names in `renamedFrom`:
+
+```yaml
+applications:
+  - name: acme-portal
+    renamedFrom: [portal]          # previous names, tried in order
+    contextPath: acme-portal       # optional: also move it to a new context path
+    source:
+      github:
+        repo: acme/portal
+        assets: ["acme-portal-*.zip"]
+```
+
+On each run:
+
+- When the tenant which owns the copy has no web application named `name` but exactly one named in `renamedFrom`, that application is renamed in place. It keeps its ID, binaries, installed extensions and subscriptions, and the rest of the entry (version, description, `keepBinaries`, extensions) is applied to it as usual:
+
+  ```
+    ↻ [applications] acme-portal (updated): renamed from "portal"; context path "portal" -> "acme-portal"; version 1.4.0 already active
+  ```
+
+- Without `contextPath`, the application keeps its context path, so its URL stays the same. Set `contextPath` to move it to a new URL together with the new name.
+- When applications with both the name and a previous name exist, or with several previous names, the entry fails as ambiguous and nothing is changed. Delete the application which is no longer needed (for example one created again under the old name), or remove `renamedFrom` to keep both.
+- Only applications owned by that tenant are renamed (the tenant running the sync, or each target tenant with `owner: target`), never an application of another tenant with a previous name.
+- Once no application has a previous name, `renamedFrom` has no effect and can be removed.
+
+An explicit `key` or `contextPath` is also kept in sync on every run: when the existing application has another key or context path, it is updated (in the same request as a rename), and the result shows the change, for example `key "portal-application-key" -> "acme-portal-key"`. An entry which leaves `key` or `contextPath` out never changes them. The platform rejects a key or context path which another application already uses, and the entry fails with its error. `renamedFrom` and syncing the key and context path apply to web applications with a `source`; the `key` and `contextPath` of a microservice are still only used when it is created.
+
+Validation rejects a previous name which is empty, equal to `name`, listed twice, declared as an application of its own, or a previous name of two entries.
 
 #### UI extensions
 

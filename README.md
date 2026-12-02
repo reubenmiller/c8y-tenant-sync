@@ -1979,10 +1979,10 @@ targets:
 
 - **`auto`** combines the two: targets whose `tenants` entry has a known admin password that logs in use the `tenantAdmin` credentials, and all other targets get a service user as in the `serviceUser` mode (with the same temporary application, roles and cleanup). So one run can create a tenant with a generated password and configure it as its admin, and configure the tenant's existing siblings with service users. A target falls back to a service user, with a note in the output, when its entry has no known password (`sendPasswordResetEmail`, no `adminPass`, or a password generated in this run for a tenant which already existed) or its admin login is rejected (changed password, two-factor authentication). Targets without a `tenants` entry get a service user without a login attempt. When every target logs in as its admin, no application is created. Unlike service users, the admin credentials are the tenant's own and stay valid after the run.
 
-In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `C8Y_USERNAME`, `C8Y_PASSWORD`) are scoped to the tenant being applied:
+In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `C8Y_USERNAME`, `C8Y_PASSWORD`) are scoped to the tenant being applied, and the header of each tenant names its domain and company next to its ID:
 
 ```
-🏢 Tenant: t12345
+🏢 Tenant: t12345 (acme.eu-latest.cumulocity.com, Acme Corp)
   ✓ [microservices] t12345: cloud-remote-access (unchanged): not subscribed
   ↻ [features] t12345: mqtt-service.smartrest (updated): enabled
 ```
@@ -2029,7 +2029,7 @@ c8y tenant-sync run -f customer-a.yaml
 ```
   ✚ [tenants] customer-a.eu-latest.cumulocity.com (created): created: customer-a; admin password from ${generate:customer-a-admin}; subscribed: devicemanagement, cockpit
 
-🏢 Tenant: customer-a
+🏢 Tenant: customer-a (customer-a.eu-latest.cumulocity.com, Customer A)
   ✚ [tenantOptions] customer-a: onboarding/crm.reference (created)
   ✚ [globalRoles] customer-a: operators (created): assigned permissions: ROLE_INVENTORY_READ, ROLE_ALARM_READ
 

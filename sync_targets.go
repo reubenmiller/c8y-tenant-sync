@@ -22,6 +22,9 @@ type Target struct {
 	// Domain of the tenant (informational; used for session matching)
 	Domain string
 
+	// Company name of the tenant (informational; shown in the console output)
+	Company string
+
 	// Current marks the current tenant (the one the base credentials belong to)
 	Current bool
 
@@ -36,6 +39,31 @@ func (t Target) Label() string {
 		return t.TenantID
 	}
 	return "current"
+}
+
+// Description returns a human friendly description of the target, adding the
+// tenant's domain and company (when known) to its ID, e.g.
+// "t12345 (acme.example.com, Acme Corp, current tenant)"
+func (t Target) Description() string {
+	var details []string
+	if t.Domain != "" {
+		details = append(details, t.Domain)
+	}
+	if t.Company != "" && !strings.EqualFold(t.Company, t.Domain) {
+		details = append(details, t.Company)
+	}
+	if t.Current && t.TenantID != "" && t.TenantID != "current tenant" {
+		details = append(details, "current tenant")
+	}
+	if len(details) == 0 {
+		return t.Label()
+	}
+	return fmt.Sprintf("%s (%s)", t.Label(), strings.Join(details, ", "))
+}
+
+// targetFromTenant builds a target from a tenant listing entry
+func targetFromTenant(item jsonmodels.Tenant) Target {
+	return Target{TenantID: item.ID(), Domain: item.Domain(), Company: item.Get("company").String()}
 }
 
 // resolveTargets expands the targets spec into the list of tenants the
@@ -74,7 +102,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			return nil, err
 		}
 		for _, item := range children {
-			add(Target{TenantID: item.ID(), Domain: item.Domain()})
+			add(targetFromTenant(item))
 		}
 		if len(children) == 0 {
 			fmt.Printf("⚠️  targets.allChildren matched no child tenants of %s\n", currentID)
@@ -87,7 +115,16 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			continue
 		}
 		if !isDomainReference(entry) {
-			add(Target{TenantID: entry})
+			target := Target{TenantID: entry}
+			if entry == currentID {
+				target.Domain = current.Data.DomainName()
+			} else if tenant := s.Client.Tenants.Get(ctx, entry); tenant.Err == nil {
+				// Only used for display: the lookup is best effort, the
+				// target still works without it
+				target = targetFromTenant(tenant.Data)
+				target.TenantID = entry
+			}
+			add(target)
 			continue
 		}
 		// The tenant running the sync can't list itself (only its child
@@ -105,7 +142,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			if err != nil {
 				return nil, fmt.Errorf("failed to look up tenant by domain %q: %w", entry, err)
 			}
-			add(Target{TenantID: item.ID(), Domain: item.Domain()})
+			add(targetFromTenant(item))
 			found = true
 			break
 		}
@@ -127,7 +164,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			if !matchesDomainGlob(spec.Selector.Domain, item.Domain()) {
 				continue
 			}
-			add(Target{TenantID: item.ID(), Domain: item.Domain()})
+			add(targetFromTenant(item))
 			count++
 		}
 		if count == 0 {

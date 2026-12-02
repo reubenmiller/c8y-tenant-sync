@@ -429,7 +429,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 			targetCtx = api.WithAuth(ctx, *targets[i].Auth)
 		}
 		if s.multiTarget {
-			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Label())
+			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Description())
 		}
 		if err := s.applyTarget(targetCtx, ctx, manifest, only); err != nil {
 			return err

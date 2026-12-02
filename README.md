@@ -1245,6 +1245,28 @@ invalid manifest:
   - microservices "my-engine-small", "my-engine-large": variants of the same source share the context path of the shipped manifest; set a different contextPath on all but one of them
 ```
 
+#### Keeping old microservice binaries
+
+Each upload adds a binary to the microservice, and the platform keeps every one of them. `keepBinaries` limits how many are kept, as for [web applications](#web-applications-from-releases-cloning-built-in-applications):
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    keepBinaries: 3                # keep the active version and the two before it
+```
+
+- With `keepBinaries: N`, the oldest binaries (by creation time) beyond N are deleted after each upload. The active binary, which after an upload is the uploaded one, is never deleted. Without it all binaries are kept.
+- The cleanup also runs when the version is already active, so lowering N or binaries left over from earlier deployments are cleaned up on the next run:
+
+```
+  ↻ [microservices] my-service (updated): version 1.4.0 already active; deleted 2 old binaries
+```
+
+- Keep at least 2 to be able to go back to the previous binary. A failed deletion fails the entry, but the other binaries are still deleted and the microservice is still subscribed.
+- `keepBinaries` requires a `source` (possibly from another file, see [`include`](#composing-manifests)). `--dry` reports the limit in the planned entry, without listing the binaries.
+
 #### Web applications from releases (cloning built-in applications)
 
 An `applications` entry with a `source` keeps a web application, owned by the tenant running the sync, at the version of its source. This is how a tenant clones a built-in application such as Device Management and keeps the clone up to date with the releases published at [Cumulocity-IoT/devicemanagement](https://github.com/Cumulocity-IoT/devicemanagement/releases):

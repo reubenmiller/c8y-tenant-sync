@@ -507,6 +507,9 @@ func mergeMicroservice(base, over MicroserviceSpec) MicroserviceSpec {
 	if over.Source != nil {
 		out.Source = over.Source
 	}
+	if over.KeepBinaries != 0 {
+		out.KeepBinaries = over.KeepBinaries
+	}
 	out.Manifest = mergeMicroserviceManifest(base.Manifest, over.Manifest)
 	return out
 }

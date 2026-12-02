@@ -1507,6 +1507,14 @@
         "manifest": {
           "$ref": "#/$defs/MicroserviceManifestSpec",
           "description": "Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides"
+        },
+        "keepBinaries": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run, but the active binary is always kept. 0 or omitted keeps all binaries",
+          "examples": [
+            3
+          ]
         }
       },
       "additionalProperties": false,

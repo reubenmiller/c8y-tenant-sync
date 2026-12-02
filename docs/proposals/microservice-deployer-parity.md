@@ -25,7 +25,7 @@ Each item is decided as `now`, `future` or `not now`. The notes link to the sect
 | 7 | Waiting until a microservice is ready | Medium | now | done ([#45](https://github.com/reubenmiller/c8y-tenant-sync/pull/45)) | Blocking or concurrent waiting, and an optional rollback: see [7](#7-waiting-until-a-microservice-is-ready) |
 | 8 | Configurable retries and timeouts | Medium | now | done: request retries ([#43](https://github.com/reubenmiller/c8y-tenant-sync/pull/43)); `--retry-failed` in review ([#49](https://github.com/reubenmiller/c8y-tenant-sync/pull/49)) | Request retries plus a retry of the failed items of a run: see [8](#8-configurable-retries-and-timeouts) |
 | 9 | Renaming applications and changing keys | Medium | now | done ([#47](https://github.com/reubenmiller/c8y-tenant-sync/pull/47)) |  |
-| 10 | Container image and Helm chart | Medium | image + example Helm chart now; Kubernetes operator not now | in review (PR_PLACEHOLDER) | A Job plus an optional CronJob: see [10](#10-container-image-and-helm-chart) |
+| 10 | Container image and Helm chart | Medium | image + example Helm chart now; Kubernetes operator not now | in review ([#50](https://github.com/reubenmiller/c8y-tenant-sync/pull/50)) | A Job plus an optional CronJob: see [10](#10-container-image-and-helm-chart) |
 | 11 | keepBinaries for microservices | Small | now | done ([#41](https://github.com/reubenmiller/c8y-tenant-sync/pull/41)) | Also keeps the binary a rollback (7) goes back to |
 | 12 | Exit codes per failure category | Small | now | done ([#46](https://github.com/reubenmiller/c8y-tenant-sync/pull/46)) | Documentation only |
 | 13 | Importing a deployer configuration | Small | now | done ([#48](https://github.com/reubenmiller/c8y-tenant-sync/pull/48)) |  |
@@ -258,7 +258,7 @@ Teams run MSD as a Kubernetes job from a HelmRelease. To replace it there:
 
 Decided: the image and an example Helm chart now, a Kubernetes operator not now. tenant-sync already reconciles on each run: it compares the tenant with the manifest and only changes what differs. A Job applies the manifest on each release upgrade, and a CronJob gives periodic reconciliation and drift checks (`--dry --fail-on-change`) without a controller, CRDs, RBAC and credential handling to maintain. An operator would mostly add status in the cluster.
 
-As implemented (PR_PLACEHOLDER), with these details:
+As implemented ([#50](https://github.com/reubenmiller/c8y-tenant-sync/pull/50)), with these details:
 
 - The image's entrypoint is the standalone binary, which reads the session from the `C8Y_*` variables. It needs no go-c8y-cli session or config files, and gets the arguments and exit code directly. go-c8y-cli is installed with the extension registered in its system-wide extension folder, so hooks and commands can call `c8y`, and `c8y tenant-sync` works too.
 - The chart's Job is a `post-install,post-upgrade` Helm hook with `before-hook-creation`, which avoids the immutable Job spec on upgrades and makes `helm upgrade` wait for the run. Without the hook, the Job is named after a checksum of its pod spec.

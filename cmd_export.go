@@ -422,6 +422,13 @@ func (e *Exporter) applications(ctx context.Context, tenantID string) ([]Applica
 // header comment. Fields which are not set are left out, and "$" is escaped
 // as "$$" so values are loaded unchanged.
 func MarshalManifest(manifest *Manifest, header string) ([]byte, error) {
+	return marshalManifest(manifest, header)
+}
+
+// marshalManifest renders a manifest like MarshalManifest. Values which are
+// exactly one of envRefs (such as "${RESOURCE_USER}") are not escaped, so
+// they are expanded when the manifest is loaded.
+func marshalManifest(manifest *Manifest, header string, envRefs ...string) ([]byte, error) {
 	// The json tags omit unset fields, so convert via JSON and keep the
 	// field order with a yaml.Node
 	raw, err := json.Marshal(manifest)
@@ -433,11 +440,14 @@ func MarshalManifest(manifest *Manifest, header string) ([]byte, error) {
 		return nil, err
 	}
 	pruneYAMLNode(&node)
+	if len(envRefs) > 0 {
+		unescapeEnvRefs(&node, envRefs)
+	}
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "# yaml-language-server: $schema=%s\n", SchemaID)
 	for _, line := range strings.Split(header, "\n") {
-		fmt.Fprintf(&buf, "# %s\n", line)
+		fmt.Fprintln(&buf, strings.TrimRight("# "+line, " "))
 	}
 	fmt.Fprintf(&buf, "#\n# Review it before applying it, e.g.: %s run <file> --dry\n\n", commandPrefix)
 
@@ -454,6 +464,22 @@ func MarshalManifest(manifest *Manifest, header string) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// unescapeEnvRefs restores the scalar values which pruneYAMLNode escaped and
+// are exactly one of refs
+func unescapeEnvRefs(node *yaml.Node, refs []string) {
+	if node.Kind == yaml.ScalarNode {
+		for _, ref := range refs {
+			if node.Value == escapeEnv(ref) {
+				node.Value = ref
+			}
+		}
+		return
+	}
+	for _, child := range node.Content {
+		unescapeEnvRefs(child, refs)
+	}
 }
 
 // pruneYAMLNode switches JSON (flow) styles to block style, removes empty

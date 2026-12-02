@@ -107,7 +107,7 @@ The users section is opt-in: it is only exported when it is named in --only.
 Review the manifest before applying it to other tenants.`,
 		Example: formatExamples(
 			example{"export", "Print a manifest of the current tenant"},
-			example{"export -o tenant.yaml", "Write the manifest of the current tenant to a file"},
+			example{"export --output-file tenant.yaml", "Write the manifest of the current tenant to a file"},
 			example{"export --only tenantOptions,features", "Export only the tenant options and feature toggles"},
 			example{"export --only microservices,applications", "Export only the subscribed microservices and web applications"},
 			example{"export --only users", "Export only the users with their global and inventory roles (opt-in)"},
@@ -119,15 +119,15 @@ Review the manifest before applying it to other tenants.`,
 	}
 
 	flags := cmd.Flags()
-	flags.StringVarP(&opts.output, "output", "o", "", "Write the manifest to a file instead of stdout")
+	flags.StringVar(&opts.output, "output-file", "", "Write the manifest to a file instead of stdout")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to export (default: all except users, which is opt-in). Sections: "+strings.Join(ExportSections, ", "))
 	flags.BoolVar(&opts.allFeatures, "all-features", false, "Export all feature toggles, not only the ones set for the tenant")
-	flags.BoolVar(&opts.force, "force", false, "Overwrite the output file if it already exists")
+	flags.BoolVar(&opts.force, "force", false, "Overwrite the --output-file file if it already exists")
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
 
 	_ = cmd.RegisterFlagCompletionFunc("only", cobra.FixedCompletions(ExportSections, cobra.ShellCompDirectiveNoFileComp))
-	_ = cmd.RegisterFlagCompletionFunc("output", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	_ = cmd.RegisterFlagCompletionFunc("output-file", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"yaml", "yml"}, cobra.ShellCompDirectiveFilterFileExt
 	})
 	return cmd

@@ -183,6 +183,8 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
 | `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
 | `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
+| `--retry-failed` | `0` | After the run, apply the sections with failed items again, up to this many times (0–10), see [Retrying failed items](#retrying-failed-items) |
+| `--retry-failed-delay` | `30s` | Wait before the first `--retry-failed` retry, doubled for each further one (at most 5m) |
 | `--wait` | `none` | Wait until the microservices uploaded in the run are ready: `none`, `deferred` or `blocking`; the default for entries without `wait.mode`, see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready) |
 | `--verbose` | | Detailed logging |
 | `--debug` | | Verbose logging + HTTP request/response details |
@@ -208,6 +210,25 @@ requests:
 ```
 
 A `requests` section of a later file replaces the one of an earlier file (see [Composing manifests](#composing-manifests)).
+
+### Retrying failed items
+
+Request retries cover short failures of single requests. Some failures outlast them, or can't be retried as a request: an upload (`POST`) which breaks off, an outage of a few minutes, a section which stopped with an error before the later sections ran, or an item which needs another one that failed earlier in the run.
+
+`--retry-failed N` applies the failed parts of the run again, up to `N` more times:
+
+```sh
+c8y tenant-sync run tenant.yaml --retry-failed 2 --report report.json
+```
+
+- Only the sections with failed items run again, and only for the target tenants they failed in. A section stopped by an error runs again together with every section after it, and targets the run never reached run in full.
+- Items which succeeded are not changed again: a section compares the tenant with the manifest, so it finds them unchanged.
+- Commands run only the failed group again, from the failed action on. Actions which succeeded don't run twice.
+- Hooks around what runs again (the `pre` and `post` hooks of the target and of the section) run again. A failed hook is never retried, and a failing `pre` hook ends the run without retries.
+- A microservice which didn't become ready (see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready)) is not retried, since the retry would deploy the version which just failed to start.
+- The retries wait `--retry-failed-delay` (default `30s`) before the first retry, doubled for each further one, at most 5 minutes. Nothing is retried with `--dry`.
+
+The console shows every attempt. The report lists each item once, with the result of its last attempt and, for an item which failed at least once, the number of attempts (`attempts` in JSON, `created (2 attempts)` in Markdown).
 
 ### Run reports
 

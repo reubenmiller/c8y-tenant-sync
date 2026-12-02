@@ -27,21 +27,35 @@ func (s *Syncer) SyncCommands(ctx context.Context, groups []CommandGroupSpec) er
 		return nil
 	}
 
+	var label string
+	if s.activeTarget != nil {
+		label = s.activeTarget.Label()
+	}
 	var wg sync.WaitGroup
 	for _, group := range groups {
+		// A retry of the run (--retry-failed) runs only the groups which
+		// failed, from the failed action on
+		start, run := s.retry.commandStart(label, group.Name)
+		if !run {
+			continue
+		}
 		wg.Add(1)
 		go func(group CommandGroupSpec) {
 			defer wg.Done()
-			s.runCommandGroup(ctx, group)
+			s.runCommandGroup(ctx, group, start)
 		}(group)
 	}
 	wg.Wait()
 	return nil
 }
 
-// runCommandGroup executes the actions of one group in sequence
-func (s *Syncer) runCommandGroup(ctx context.Context, group CommandGroupSpec) {
+// runCommandGroup executes the actions of one group in sequence, starting
+// from the action with index start
+func (s *Syncer) runCommandGroup(ctx context.Context, group CommandGroupSpec, start int) {
 	for i, action := range group.Actions {
+		if i < start {
+			continue
+		}
 		cmd := exec.CommandContext(ctx, "sh", "-c", action) // NOSONAR
 		cmd.Dir = s.workDir(group.Dir)
 		cmd.Env = s.hookEnv()

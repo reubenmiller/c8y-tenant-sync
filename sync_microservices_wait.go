@@ -291,6 +291,9 @@ func (s *Syncer) amendResult(index int, note string, err error) {
 	if err != nil {
 		result.Action = ActionFailed
 		result.Err = errors.Join(result.Err, err)
+		// A retry would upload the version which just failed to start
+		// again (or keep waiting for it)
+		result.final = true
 	}
 	printResult(*result)
 }

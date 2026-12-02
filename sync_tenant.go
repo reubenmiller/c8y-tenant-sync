@@ -239,6 +239,10 @@ func applicationEntry(spec ApplicationSpec) appEntry {
 func (s *Syncer) SyncMicroservices(ctx context.Context, specs []MicroserviceSpec) error {
 	entries := make([]appEntry, 0, len(specs))
 	for _, spec := range specs {
+		if s.activeTarget != nil && s.retry.isFinal(s.activeTarget.Label(), SectionMicroservices, spec.Name) {
+			// It didn't become ready in an earlier attempt of the run
+			continue
+		}
 		entries = append(entries, microserviceEntry(spec))
 	}
 	return s.syncSubscriptions(ctx, entries)

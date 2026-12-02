@@ -38,7 +38,7 @@ func (s *Syncer) runHooks(ctx context.Context, stage string, hooks []HookSpec) e
 			s.record("hooks", item, ActionFailed, hook.Run,
 				fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output))))
 			if stage == "pre" || strings.HasSuffix(stage, ".pre") {
-				return fmt.Errorf("%s hook failed: %s", stage, hook.Run)
+				return hookError{stage: stage, run: hook.Run}
 			}
 			continue
 		}
@@ -82,4 +82,14 @@ func (s *Syncer) workDir(dir string) string {
 		return dir
 	}
 	return s.Resolver.BaseDir
+}
+
+// hookError is returned by a failing pre hook. It aborts the run, and the
+// run is not retried (--retry-failed), since the hook would run again.
+type hookError struct {
+	stage, run string
+}
+
+func (e hookError) Error() string {
+	return fmt.Sprintf("%s hook failed: %s", e.stage, e.run)
 }

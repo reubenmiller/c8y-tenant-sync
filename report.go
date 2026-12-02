@@ -63,6 +63,9 @@ type ReportResult struct {
 	Action  Action `json:"action"`
 	Detail  string `json:"detail,omitempty"`
 	Error   string `json:"error,omitempty"`
+	// Attempts is the number of attempts the item took, when it failed in
+	// an attempt and --retry-failed applied it again
+	Attempts int `json:"attempts,omitempty"`
 }
 
 // reportOutput is a resolved --report destination
@@ -187,11 +190,12 @@ func BuildRunReport(results []ChangeResult, redactor *Redactor, manifest, host s
 	failed := runErr != nil
 	for _, result := range results {
 		entry := ReportResult{
-			Tenant:  redact(result.Tenant),
-			Section: result.Section,
-			Item:    redact(result.Item),
-			Action:  result.Action,
-			Detail:  redact(result.Detail),
+			Tenant:   redact(result.Tenant),
+			Section:  result.Section,
+			Item:     redact(result.Item),
+			Action:   result.Action,
+			Detail:   redact(result.Detail),
+			Attempts: result.Attempts,
 		}
 		if result.Err != nil {
 			entry.Error = redact(result.Err.Error())
@@ -306,7 +310,11 @@ func writeMarkdownTable(b *strings.Builder, results []ReportResult) {
 			}
 			detail += result.Error
 		}
-		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", result.Section, mdCell(result.Item), result.Action, mdCell(detail))
+		action := string(result.Action)
+		if result.Attempts > 1 {
+			action += fmt.Sprintf(" (%d attempts)", result.Attempts)
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s |\n", result.Section, mdCell(result.Item), action, mdCell(detail))
 	}
 	b.WriteString("\n")
 }

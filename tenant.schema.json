@@ -707,7 +707,11 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"
+          "description": "Tags which the version of the source carries (defaults to [latest]; an empty list manages no tags). Kept in sync on every run, also when the version is already uploaded: a tag on another version is moved to the version of the source, so pinning the source to an older release moves the tags back to it"
+        },
+        "webSdkStableTag": {
+          "type": "boolean",
+          "description": "Also tag the version of the source with \u003cmajor\u003e-stable, from the webSdkVersion in its cumulocity.json (e.g. 1018.0.42 gives 1018-stable), moved like the other tags"
         },
         "availability": {
           "type": "string",

@@ -213,6 +213,10 @@ extensions:
     source:
       path: ./build/my-widget-plugin-1.0.0.zip
       optional: true
+    # Tags carried by the version of the source on every run (default:
+    # [latest]); moved from other versions, so pinning the source to an older
+    # release moves them back to it
+    tags: [latest, stable]
     # Who can see and install the extension: PRIVATE (the tenant running the
     # sync), SHARED (its subtenants too) or MARKET (every tenant). Set when
     # the extension is created and kept in sync; left as it is when not set

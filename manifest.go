@@ -480,8 +480,13 @@ type ExtensionSpec struct {
 	// cumulocity.json)
 	Source Source `yaml:"source" json:"source" jsonschema:"description=Where the extension archive (zip with a cumulocity.json) comes from; must resolve to a single file. The version is read from the archive filename (e.g. my-plugin-1.2.0.zip) or the GitHub release tag without downloading, otherwise from the cumulocity.json"`
 
-	// Tags are set on a newly uploaded version (defaults to latest)
-	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"`
+	// Tags are carried by the version of the source on every run (defaults
+	// to latest): they are moved to it from other versions
+	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags which the version of the source carries (defaults to [latest]; an empty list manages no tags). Kept in sync on every run\\, also when the version is already uploaded: a tag on another version is moved to the version of the source\\, so pinning the source to an older release moves the tags back to it"`
+
+	// WebSdkStableTag adds the tag <web SDK major>-stable (e.g. 1018-stable)
+	// from the webSdkVersion in the cumulocity.json of the version
+	WebSdkStableTag bool `yaml:"webSdkStableTag" json:"webSdkStableTag,omitempty" jsonschema:"description=Also tag the version of the source with <major>-stable\\, from the webSdkVersion in its cumulocity.json (e.g. 1018.0.42 gives 1018-stable)\\, moved like the other tags"`
 
 	// Availability of the extension, set when it is created and kept in
 	// sync afterwards (left as it is when empty)
@@ -1980,6 +1985,16 @@ func (m *Manifest) Validate() error {
 		extensionNames[ext.Name] = true
 		if err := ext.Source.Validate(); err != nil {
 			errs = append(errs, fmt.Sprintf("extensions[%d]: %v", i, err))
+		}
+		seenTags := map[string]bool{}
+		for _, tag := range ext.Tags {
+			switch {
+			case strings.TrimSpace(tag) == "":
+				errs = append(errs, fmt.Sprintf("extensions[%d]: tags must not be empty", i))
+			case seenTags[tag]:
+				errs = append(errs, fmt.Sprintf("extensions[%d]: duplicate tag %q", i, tag))
+			}
+			seenTags[tag] = true
 		}
 		switch ext.Availability {
 		case "", ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket:

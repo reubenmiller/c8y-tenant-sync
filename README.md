@@ -1317,7 +1317,8 @@ extensions:
       github:
         repo: acme/my-widget-plugin
         assets: ["my-widget-plugin-*.zip"]
-    tags: [latest]            # tags of a newly uploaded version (default: [latest])
+    tags: [latest, stable]    # carried by the version of the source (default: [latest])
+    webSdkStableTag: true     # also tag it with e.g. 1018-stable (default: false)
     availability: SHARED      # PRIVATE, SHARED or MARKET (default: left as it is)
 ```
 
@@ -1328,7 +1329,9 @@ extensions:
     ✗ extensions[0]: cloud-http-proxy-ui.zip contains the extension "Cloud HTTP proxy", not "cloud-http-proxy-ui": set name to "Cloud HTTP proxy"
     ✓ extensions[0]: Cloud HTTP proxy 2.13.1 (context path sag-pkg-remote-access-cloud-http-proxy)
   ```
-- A version uploaded with the `latest` tag becomes the active version of the extension, as when you upload it in the Administration application. An extension without an active version gets its `latest` version activated on the next run.
+- `tags` are the tags which the version of the source carries, on every run. A tag on another version is moved to it, so rolling tags such as `stable` follow each new release, and a skipped upload still ends with the expected tags (see [Rolling tags and rollbacks](#rolling-tags-and-rollbacks)). Tags which are not listed are left as they are, and an empty list (`tags: []`) manages no tags.
+- `webSdkStableTag: true` adds the tag `<major>-stable`, taken from the `webSdkVersion` in the `cumulocity.json` of the version (`1018.0.42` gives `1018-stable`). It moves like the other tags. Each major version has its own tag, so `1018-stable` stays on the newest 1018 version when a 1020 version is uploaded. An entry with `webSdkStableTag` fails when the `cumulocity.json` has no `webSdkVersion`.
+- The version holding the `latest` tag is the active version of the extension, as when you upload it in the Administration application. A version which gets the `latest` tag, by an upload or a tag move, is activated. An extension without an active version gets its `latest` version activated on the next run.
 - Versions are never deleted, and `--force` does not upload a version which is already on the extension.
 - `availability` decides who can see and install the extension, as on the extension's page in the Administration application: `PRIVATE` for the tenant running the sync only, `SHARED` for its subtenants too, and `MARKET` for every tenant. It is set when the extension is created and kept in sync on every run, also when the version is already uploaded:
 
@@ -1381,6 +1384,35 @@ applications:
 
 - The extensions are stored in the application `config`, which only the owner of the application can change. The application must therefore be owned by the tenant running the sync: give a built-in application such as `devicemanagement` a `source` to replace it with a tenant-owned copy. Without a source, the entry fails when the tenant owns no web application of that name.
 - The extensions are installed once per run in the tenant running the sync, also with a [targets section](#target-tenants). With `owner: target` they are installed into the copy of each target tenant instead.
+
+#### Rolling tags and rollbacks
+
+A web application installs an extension at a version or at a tag, such as `my-widget-plugin@stable`. The tag is resolved on every run, so moving a tag changes what every application installed at that tag loads after the next run. The `tags` of an `extensions` entry decide where the tags are: the version of the source carries them on every run.
+
+- When a new version is uploaded, it gets the tags, and they are taken off the previous version.
+- When the version is already on the extension, the upload is skipped, but the tags are still moved to it. A tag moved by hand in the Administration application is moved back on the next run.
+- A tag other than `latest` is taken off the other version before it is added, so no two versions hold it. `latest` is added first and only then taken off the other version, so the extension always has a `latest` version.
+
+```
+  ↻ [extensions] my-widget-plugin (updated): version 1.1.0 already uploaded; tags latest, stable added; tags latest, stable removed from 1.2.0; activated version 1.1.0
+```
+
+To roll back a bad release, pin the source to the last good release. The next run moves the tags back to it. Nothing is downloaded, since that version is still on the extension:
+
+```yaml
+extensions:
+  - name: my-widget-plugin
+    source:
+      github:
+        repo: acme/my-widget-plugin
+        release: v1.1.0          # was: latest
+        assets: ["my-widget-plugin-*.zip"]
+    tags: [latest, stable]
+```
+
+Every application installed at `latest` or `stable` then goes back to 1.1.0, in every tenant which uses the extension when it is shared. The rollback is an ordinary commit, which is reviewed and reverted like any other change. Remove the pin once the fix is released, and the tags move forward to the new version.
+
+The source must still resolve the old release. A pin to a deleted release, or to a version an HTTP source no longer serves, fails like any other source which can't be resolved.
 
 ### Device groups
 

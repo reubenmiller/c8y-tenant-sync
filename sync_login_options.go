@@ -505,8 +505,8 @@ func basicForbidsBrowsers(option map[string]any) bool {
 
 // userAgent is the User-Agent header of this tool's requests
 func (s *Syncer) userAgent() string {
-	if s.Client != nil && s.Client.UserAgent != "" {
-		return s.Client.UserAgent
+	if s.Client != nil && s.Client.UserAgent() != "" {
+		return s.Client.UserAgent()
 	}
 	return "go-client-v2"
 }

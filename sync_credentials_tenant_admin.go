@@ -142,7 +142,7 @@ func (s *Syncer) checkTenantAdminLogin(ctx context.Context, auth authentication.
 			case <-time.After(tenantAdminRetryDelay):
 			}
 		}
-		err = s.Client.Users.CurrentUser.Get(api.WithAuth(ctx, auth)).Err
+		err = s.Client.Users.Current.Get(api.WithAuth(ctx, auth)).Err
 		if err == nil {
 			return nil
 		}

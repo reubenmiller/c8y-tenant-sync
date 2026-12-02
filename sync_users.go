@@ -159,7 +159,7 @@ func (s *Syncer) ensureGroupRoles(ctx context.Context, groupID, groupName string
 		}
 		selfLink, ok := roleSelfLinks[roleName]
 		if !ok {
-			role := s.Client.UserRoles.Get(ctx, userroles.GetOption{Name: roleName})
+			role := s.Client.UserRoles.Get(ctx, userroles.GetOptions{Name: roleName})
 			if role.Err != nil {
 				return assigned, removed, fmt.Errorf("role %q: %w", roleName, role.Err)
 			}
@@ -398,7 +398,7 @@ func (c *syncUserCache) refuse(ctx context.Context, s *Syncer, userID, userName 
 func (c *syncUserCache) load(ctx context.Context, s *Syncer) error {
 	if !c.loaded {
 		c.loaded = true
-		current := s.readClient().Users.CurrentUser.Get(ctx)
+		current := s.readClient().Users.Current.Get(ctx)
 		if current.Err != nil {
 			c.err = fmt.Errorf("look up the user running the sync: %w", current.Err)
 		} else {

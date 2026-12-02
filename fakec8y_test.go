@@ -94,11 +94,11 @@ func (f *fakeC8y) Requests(method, pathPrefix string) []recordedRequest {
 // Client returns a client for the fake server (tenant t123)
 func (f *fakeC8y) Client() *api.Client {
 	f.t.Helper()
-	client := api.NewClient(api.ClientOptions{
+	client, err := api.NewClient(api.ClientOptions{
 		BaseURL: f.server.URL,
 		Auth:    authentication.AuthOptions{Tenant: "t123", Username: "user", Password: "pass"},
 	})
-	require.NotNil(f.t, client)
+	require.NoError(f.t, err)
 	return client
 }
 

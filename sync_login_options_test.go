@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/authentication"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -465,7 +467,13 @@ func TestSyncLoginOptionsRefusesToBlockItself(t *testing.T) {
 	f := newFakeC8y(t)
 	newFakeLoginOptions(f, defaultLoginOptions()...)
 	s := newFakeSyncer(t, f)
-	s.Client.UserAgent = "c8y-tenant-sync/1.0 go-client-v2"
+	client, err := api.NewClient(api.ClientOptions{
+		BaseURL: f.server.URL,
+		Agent:   "c8y-tenant-sync/1.0 go-client-v2",
+		Auth:    authentication.AuthOptions{Tenant: "t123", Username: "user", Password: "pass"},
+	})
+	require.NoError(t, err)
+	s.Client = client
 
 	require.NoError(t, s.SyncLoginOptions(context.Background(), &LoginOptionsSpec{
 		Basic: &BasicLoginOptionSpec{ForbiddenUserAgents: []string{"curl", "Tenant-Sync"}},

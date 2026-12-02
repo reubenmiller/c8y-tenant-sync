@@ -14,6 +14,7 @@ import (
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/core"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/dtm"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/op"
 	"gopkg.in/yaml.v3"
 )
 
@@ -349,23 +350,26 @@ func (s *Syncer) removeUndeclaredSchemaFields(ctx context.Context, kind string, 
 		return nil, nil
 	}
 
-	existing, found := svc.Find(ctx, d.Identifier, d.Contexts)
-	if !found {
-		return nil, existing.Err
+	existing, err := svc.Find(ctx, d.Identifier, d.Contexts)
+	if errors.Is(err, op.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	desiredSchema, err := normaliseJSON(d.JSONSchema)
 	if err != nil {
 		return nil, err
 	}
 	var storedSchema map[string]any
-	if err := json.Unmarshal([]byte(existing.Data.Get("jsonSchema").Raw), &storedSchema); err != nil {
+	if err := json.Unmarshal([]byte(existing.Get("jsonSchema").Raw), &storedSchema); err != nil {
 		return nil, nil
 	}
 	removed := schemaRemovals(kind, desiredSchema, storedSchema)
 	if len(removed) == 0 {
 		return nil, nil
 	}
-	if existing.Data.IsShared() || !existing.Data.CanEdit() {
+	if existing.IsShared() || !existing.CanEdit() {
 		return nil, fmt.Errorf("%w: jsonSchema has fields which are no longer declared: %s", dtm.ErrReadOnlyDefinition, strings.Join(removed, ", "))
 	}
 

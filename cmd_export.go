@@ -166,7 +166,7 @@ func runExport(ctx context.Context, opts *exportOptions, stdout io.Writer) error
 	}
 
 	content, err := MarshalManifest(manifest, fmt.Sprintf("Exported from tenant %s (%s) on %s",
-		tenantID, client.BaseURL.Host, time.Now().UTC().Format(time.RFC3339)))
+		tenantID, client.BaseURL().Host, time.Now().UTC().Format(time.RFC3339)))
 	if err != nil {
 		return err
 	}
@@ -338,7 +338,7 @@ func (e *Exporter) retentionRules(ctx context.Context) ([]RetentionRuleSpec, err
 // are sorted and the default type "*" is left out.
 func (e *Exporter) inventoryRoles(ctx context.Context) ([]InventoryRoleSpec, error) {
 	var specs []InventoryRoleSpec
-	result := e.Client.InventoryRoles.List(ctx, inventoryroles.ListOptions{
+	result := e.Client.UserRoles.Inventory.List(ctx, inventoryroles.ListOptions{
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
 	for role, err := range result.Items() {

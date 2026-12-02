@@ -148,7 +148,7 @@ func (s VersionSelector) Select(versions []repositoryVersion, includePrereleases
 
 // listFirmwareVersions returns all versions of a firmware item
 func (s *Syncer) listFirmwareVersions(ctx context.Context, name string) ([]repositoryVersion, error) {
-	firmware := s.Client.Repository.Firmware.Get(ctx, firmwareitems.NewRef().ByName(name), firmwareitems.GetOptions{})
+	firmware := s.Client.Repository.Firmware.Items.Get(ctx, firmwareitems.ByName(name), firmwareitems.GetOptions{})
 	if firmware.Err != nil {
 		return nil, fmt.Errorf("firmware item not found: %w", firmware.Err)
 	}
@@ -171,7 +171,7 @@ func (s *Syncer) listFirmwareVersions(ctx context.Context, name string) ([]repos
 
 // listSoftwareVersions returns all versions of a software item
 func (s *Syncer) listSoftwareVersions(ctx context.Context, name, softwareType string) ([]repositoryVersion, error) {
-	software := s.Client.Repository.Software.Get(ctx, softwareitems.NewRef().ByName(name, softwareType), softwareitems.GetOptions{})
+	software := s.Client.Repository.Software.Items.Get(ctx, softwareitems.ByName(name, softwareType), softwareitems.GetOptions{})
 	if software.Err != nil {
 		return nil, fmt.Errorf("software item not found: %w", software.Err)
 	}

@@ -138,7 +138,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		tags = []string{applicationplugins.VersionLatest}
 	}
 	s.extensionCache = nil // the extension or its versions change
-	upload := s.Client.ApplicationVersions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
+	upload := s.Client.Applications.Versions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
 	if upload.Err != nil {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "upload version "+version, upload.Err)
 		return

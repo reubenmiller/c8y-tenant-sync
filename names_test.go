@@ -125,13 +125,14 @@ func TestApplicationExtensionsMatchIgnoringCaseAndSuggestNames(t *testing.T) {
 	assert.Equal(t, []any{"sag-pkg-remote-access-cloud-http-proxyModule"}, remotes["sag-pkg-remote-access-cloud-http-proxy@2.13.1"])
 	assert.NotContains(t, remotes, "gone@1.0.0")
 
-	// The catalog (own and shared extensions) is read once for all entries.
-	// The go-c8y update of the application reads its own (with currentPage).
+	// The catalog (own and shared extensions) is read once for all entries
+	// (two reads), not once per entry. The go-c8y update of the application
+	// reads the catalog once more with the same query (two more reads).
 	var catalogReads int
 	for _, r := range exactRequests(f, http.MethodGet, "/application/applications") {
-		if strings.Contains(r.Query, "hasVersions=true") && !strings.Contains(r.Query, "currentPage") {
+		if strings.Contains(r.Query, "hasVersions=true") {
 			catalogReads++
 		}
 	}
-	assert.Equal(t, 2, catalogReads)
+	assert.Equal(t, 4, catalogReads)
 }

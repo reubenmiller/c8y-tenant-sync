@@ -515,7 +515,7 @@ type ApplicationSpec struct {
 
 	// Owner decides which tenant owns the copy of an application with a
 	// source and the application which the extensions are installed into
-	Owner string `yaml:"owner" json:"owner,omitempty" jsonschema:"description=Which tenant owns the web application which the source is uploaded to and the extensions are installed into: sync (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target),enum=sync,enum=target"`
+	Owner string `yaml:"owner" json:"owner,omitempty" jsonschema:"description=Which tenant owns the web application which the source is uploaded to and the extensions are installed into: current (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target),enum=current,enum=target"`
 
 	// Extensions are installed into the application (additive unless the
 	// mode is exact: installed
@@ -525,8 +525,8 @@ type ApplicationSpec struct {
 
 // Application owners: the tenant running the sync or each target tenant
 const (
-	ApplicationOwnerSync   = "sync"
-	ApplicationOwnerTarget = "target"
+	ApplicationOwnerCurrent = "current"
+	ApplicationOwnerTarget  = "target"
 )
 
 // TargetOwned reports whether each target tenant owns its own copy of the
@@ -1938,13 +1938,13 @@ func (m *Manifest) Validate() error {
 			errs = append(errs, fmt.Sprintf("applications[%d]: keepBinaries requires a source", i))
 		}
 		switch app.Owner {
-		case "", ApplicationOwnerSync:
+		case "", ApplicationOwnerCurrent:
 		case ApplicationOwnerTarget:
 			if app.Source == nil && app.Extensions.IsZero() {
 				errs = append(errs, fmt.Sprintf("applications[%d]: owner: target requires a source or extensions", i))
 			}
 		default:
-			errs = append(errs, fmt.Sprintf("applications[%d]: owner must be %s or %s, got %q", i, ApplicationOwnerSync, ApplicationOwnerTarget, app.Owner))
+			errs = append(errs, fmt.Sprintf("applications[%d]: owner must be %s or %s, got %q", i, ApplicationOwnerCurrent, ApplicationOwnerTarget, app.Owner))
 		}
 		errs = append(errs, app.Extensions.validateMode(fmt.Sprintf("applications[%d].extensions", i))...)
 		if !app.Extensions.IsZero() && !app.IsSubscribed() {

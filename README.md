@@ -663,7 +663,7 @@ Rules:
 
 ### Sources
 
-Every repository entry (`software`, `firmware`, `configuration`), and every microservice, web application and extension, takes a `source` with exactly one of:
+Every repository entry (`software`, `firmware`, `configuration`), and every microservice, web application and extension, takes a `source` with exactly one of the following (`parent` is for web applications only):
 
 ```yaml
 source:
@@ -708,6 +708,13 @@ source:
   cloudsmith:
     repo: thinedge/tedge-release   # or https://broadcasts.cloudsmith.com/thinedge/tedge-release
     packages: [tedge, tedge-agent] # names or glob patterns
+```
+
+```yaml
+source:
+  # 6. Web applications only: a copy of the application the tenant uses
+  #    (e.g. the one its parent tenant provides), see "Cloning the application of the parent tenant"
+  parent: {}
 ```
 
 #### HTTP sources
@@ -1416,6 +1423,33 @@ The `management` tenant owns the built-in applications which every tenant uses. 
 ```
   ✗ [applications] devicemanagement (failed): the web application "devicemanagement" would be owned by the management tenant, which owns the built-in applications used by every tenant of the platform: set owner: target to give each target tenant its own copy instead
 ```
+
+#### Cloning the application of the parent tenant
+
+Instead of pulling a web application from GitHub, `source.parent` copies the application of the same name which the owner tenant uses but does not own: the one its parent tenant (or the `management` tenant) provides. The copy then follows whatever version the parent tenant runs, without tracking releases yourself:
+
+```yaml
+applications:
+  - name: devicemanagement
+    owner: target                  # a copy in each target tenant
+    source:
+      parent: {}                   # or parent: {name: devicemanagement}
+    keepBinaries: 3
+    extensions:
+      - deployment-manager-ui
+      - deployment-strategy-ui
+```
+
+On each run the `manifest.version` of the parent's application is compared with the version of the tenant-owned copy. Nothing is copied while they match. When the copy is missing or its version differs (or with `--force`), the tenant clones the parent's application (Cumulocity names the clone `clone<name>`), downloads the active binary of the clone, deletes the clone again and uploads the binary to its own copy. A tenant can't download the binary of an application it does not own, which is why the temporary clone is needed. Everything else works as for a release source: the copy keeps the name and context path, inherits the description, rotates its binaries with `keepBinaries` and keeps its extensions.
+
+```
+  ↻ [applications] devicemanagement (updated): version 1025.14.0 -> 1025.15.8 (uploaded devicemanagement-1025.15.8.zip); copied from the application of tenant management
+```
+
+- The owner tenant must be subscribed to (or otherwise see) the parent's application, and the user needs `ROLE_APPLICATION_MANAGEMENT_ADMIN` to clone it.
+- Set `parent.name` to copy an application of another name.
+- If a run can't delete the temporary clone, the entry fails with its name and ID. Delete the leftover `clone<name>` application before the next run, since it can block the next clone.
+- `validate --check-sources` doesn't check a parent source, since it is read from the tenant during the sync.
 
 #### Renaming web applications and changing keys
 

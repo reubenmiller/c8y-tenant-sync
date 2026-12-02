@@ -105,22 +105,41 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 		renamedFrom = previousNames[0]
 	}
 
-	// List the source without downloading to read the version
-	probe := *s.Resolver
-	probe.SkipDownload = true
-	listed, err := probe.Resolve(*spec.Source)
-	if err != nil {
-		s.recordSourceError(spec, err)
-		return "", false
+	var desiredVersion string
+	var parent *jsonmodels.Application
+	if spec.Source.Parent != nil {
+		// The version of the application to clone is read without copying
+		// its binary
+		parent, err = s.parentApplication(ctx, spec, owner, foreign)
+		if err != nil {
+			s.record(SectionApplications, spec.Name, ActionFailed, "", err)
+			return "", false
+		}
+		desiredVersion = parent.Get("manifest.version").String()
+	} else {
+		// List the source without downloading to read the version
+		probe := *s.Resolver
+		probe.SkipDownload = true
+		listed, err := probe.Resolve(*spec.Source)
+		if err != nil {
+			s.recordSourceError(spec, err)
+			return "", false
+		}
+		if len(listed) != 1 {
+			s.record(SectionApplications, spec.Name, ActionFailed, "",
+				fmt.Errorf("application source must resolve to exactly one file, got %d (narrow it down with github.assets or github.tags)", len(listed)))
+			return "", false
+		}
+		desiredVersion = archiveVersion(listed[0])
 	}
-	if len(listed) != 1 {
-		s.record(SectionApplications, spec.Name, ActionFailed, "",
-			fmt.Errorf("application source must resolve to exactly one file, got %d (narrow it down with github.assets or github.tags)", len(listed)))
-		return "", false
-	}
-	desiredVersion := archiveVersion(listed[0])
 
-	description := desiredDescription(spec, foreign)
+	// The copy inherits the description of the application it replaces,
+	// or else of the application it is cloned from
+	inheritFrom := foreign
+	if inheritFrom == nil {
+		inheritFrom = parent
+	}
+	description := desiredDescription(spec, inheritFrom)
 	changeNote := ""
 	currentVersion := ""
 	if own != nil {
@@ -148,7 +167,7 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 				s.record(SectionApplications, spec.Name, ActionFailed, "update description", err)
 				return "", false
 			}
-			changeNote = joinNotes(changeNote, describeDescription(spec, foreign))
+			changeNote = joinNotes(changeNote, describeDescription(spec, inheritFrom))
 		}
 
 		currentVersion = own.Get("manifest.version").String()
@@ -186,9 +205,24 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 		}
 	}
 
-	files, ok := s.resolveSource(SectionApplications, spec.Name, *spec.Source)
-	if !ok {
-		return "", false
+	var files []ResolvedFile
+	if parent != nil {
+		file, cleanupErr, err := s.cloneParentArchive(ctx, spec, parent)
+		if cleanupErr != nil {
+			// The leftover clone would make the next clone fail
+			defer s.record(SectionApplications, spec.Name, ActionFailed, "clean up", cleanupErr)
+		}
+		if err != nil {
+			s.record(SectionApplications, spec.Name, ActionFailed, "copy the application of tenant "+parent.Get("owner.tenant.id").String(), err)
+			return "", false
+		}
+		files = []ResolvedFile{file}
+	} else {
+		var ok bool
+		files, ok = s.resolveSource(SectionApplications, spec.Name, *spec.Source)
+		if !ok {
+			return "", false
+		}
 	}
 	if len(files) != 1 || files[0].Path == "" {
 		s.record(SectionApplications, spec.Name, ActionFailed, "",
@@ -227,7 +261,7 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 			s.record(SectionApplications, spec.Name, ActionFailed, "update description", err)
 			return "", false
 		}
-		changeNote = describeDescription(spec, foreign)
+		changeNote = describeDescription(spec, inheritFrom)
 	}
 
 	detail := ""
@@ -244,6 +278,9 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 		detail = fmt.Sprintf("version %s -> %s (uploaded %s)", from, desiredVersion, files[0].Filename)
 	default:
 		detail = "re-uploaded " + files[0].Filename
+	}
+	if parent != nil {
+		detail += "; copied from the application of tenant " + parent.Get("owner.tenant.id").String()
 	}
 	if changeNote != "" {
 		detail += "; " + changeNote
@@ -343,10 +380,18 @@ func applicationIdentityChanges(spec ApplicationSpec, app *jsonmodels.Applicatio
 // plannedApplicationIdentity is the part of a dry-run detail which describes
 // the rename of an application found only under a previous name
 func plannedApplicationIdentity(spec ApplicationSpec) string {
-	if len(spec.RenamedFrom) == 0 {
-		return ""
+	detail := ""
+	if spec.Source != nil && spec.Source.Parent != nil {
+		name := spec.Source.Parent.Name
+		if name == "" {
+			name = spec.Name
+		}
+		detail = fmt.Sprintf("; the source is a clone of the application %q which the tenant uses (source.parent)", name)
 	}
-	return "; rename from " + quoteJoin(spec.RenamedFrom) + " when found only under a previous name"
+	if len(spec.RenamedFrom) == 0 {
+		return detail
+	}
+	return detail + "; rename from " + quoteJoin(spec.RenamedFrom) + " when found only under a previous name"
 }
 
 // setDescription sets the description of an application

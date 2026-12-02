@@ -201,7 +201,11 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 		}
 	}
 	for i, spec := range manifest.Applications {
-		if spec.Source != nil {
+		switch {
+		case spec.Source != nil && spec.Source.Parent != nil:
+			// Read from the tenant during the sync
+			fmt.Printf("  - %s[%d]: cloned from the parent tenant during the sync (not checked)\n", SectionApplications, i)
+		case spec.Source != nil:
 			check(SectionApplications, i, *spec.Source)
 		}
 	}

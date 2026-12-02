@@ -1079,6 +1079,10 @@ type Source struct {
 	// Cloudsmith pulls packages from a Cloudsmith repository.
 	Cloudsmith *CloudsmithSource `yaml:"cloudsmith" json:"cloudsmith,omitempty" jsonschema:"description=Pull packages from a Cloudsmith repository (e.g. the public thin-edge.io repositories); the name and version and architecture come from the package metadata"`
 
+	// Parent clones the web application which the owner tenant uses but
+	// does not own (e.g. the one provided by its parent tenant)
+	Parent *ParentApplicationSource `yaml:"parent" json:"parent,omitempty" jsonschema:"description=Web applications only: clone the application of the same name which the owner tenant uses but does not own (e.g. devicemanagement provided by its parent or the management tenant). Its manifest.version is compared without downloading and the binary is only copied when the version differs. Write parent: {} to clone the application of the entry name"`
+
 	// Optional marks the source as optional: when the local path does not
 	// exist or no files/assets match, the entry is skipped instead of failing.
 	Optional bool `yaml:"optional" json:"optional,omitempty" jsonschema:"description=Skip this entry instead of failing when the path does not exist or nothing matches"`
@@ -1103,11 +1107,38 @@ func (s Source) withLinkOnlyDefault(defaultValue bool) Source {
 }
 
 func (s *Source) IsSet() bool {
-	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.HTTP != nil || s.Cloudsmith != nil)
+	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.HTTP != nil || s.Cloudsmith != nil || s.Parent != nil)
 }
 
+// ParentApplicationSource clones a web application which the owner tenant
+// uses but does not own
+type ParentApplicationSource struct {
+	// Name of the application to clone (defaults to the entry name)
+	Name string `yaml:"name" json:"name,omitempty" jsonschema:"description=Name of the application to clone (default: the name of the entry),example=devicemanagement"`
+}
+
+// Validate checks a source of any section except applications, which also
+// accept parent (see ValidateApplication)
 func (s *Source) Validate() error {
+	if s.Parent != nil {
+		return fmt.Errorf("source.parent is only supported by web applications (the applications section)")
+	}
+	return s.validate()
+}
+
+// ValidateApplication checks the source of a web application
+func (s *Source) ValidateApplication() error {
+	if s.Parent != nil && s.Optional {
+		return fmt.Errorf("source.parent can't be optional")
+	}
+	return s.validate()
+}
+
+func (s *Source) validate() error {
 	count := 0
+	if s.Parent != nil {
+		count++
+	}
 	if s.Path != "" {
 		count++
 	}
@@ -1124,10 +1155,10 @@ func (s *Source) Validate() error {
 		count++
 	}
 	if count == 0 {
-		return fmt.Errorf("source requires one of: path, url, github, http, cloudsmith")
+		return fmt.Errorf("source requires one of: path, url, github, http, cloudsmith (applications: also parent)")
 	}
 	if count > 1 {
-		return fmt.Errorf("source fields path, url, github, http and cloudsmith are mutually exclusive")
+		return fmt.Errorf("source fields path, url, github, http, cloudsmith and parent are mutually exclusive")
 	}
 	if s.HTTP != nil {
 		if err := s.HTTP.validate(); err != nil {
@@ -2121,7 +2152,7 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		if app.Source != nil {
-			if err := app.Source.Validate(); err != nil {
+			if err := app.Source.ValidateApplication(); err != nil {
 				errs = append(errs, fmt.Sprintf("applications[%d]: %v", i, err))
 			}
 		}

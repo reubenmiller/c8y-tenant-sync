@@ -10,17 +10,20 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Manifest-only keys of the firmware, software and configuration entries of
-// a version's module payload. An entry with versionSelector or
-// fromRepository: true references an item of the tenant's repository, like
-// a device profile entry; the keys are removed before the version is sent.
+// Manifest-only keys of the firmware and software entries of a version's
+// module payload. A firmware or software entry with versionSelector
+// references an item of the tenant's repository, like a device profile
+// entry, and a configuration entry with a name and no url references a
+// configuration item; the keys are removed before the version is sent.
 const (
 	moduleRefSelector    = "versionSelector"
 	moduleRefPrereleases = "includePrereleases"
-	moduleRefRepository  = "fromRepository"
+	// moduleRefRemoved was replaced by versionSelector; it is rejected so
+	// a manifest which still uses it is not sent with an unknown key
+	moduleRefRemoved = "fromRepository"
 )
 
-var moduleRefKeys = []string{moduleRefSelector, moduleRefPrereleases, moduleRefRepository}
+var moduleRefKeys = []string{moduleRefSelector, moduleRefPrereleases}
 
 // moduleRef is a resolved repository reference of a module payload
 type moduleRef struct {
@@ -72,11 +75,18 @@ func asMap(value any) map[string]any {
 	return m
 }
 
-// isRepositoryRef reports whether a payload entry references the repository
-func isRepositoryRef(fields map[string]any) bool {
+// isRepositoryRef reports whether a payload entry references the
+// repository: firmware and software with a versionSelector, configuration
+// with a name and no url (the API stores a configuration entry as type and
+// url, so an entry without url can only be a reference)
+func isRepositoryRef(kind string, fields map[string]any) bool {
+	if kind == "configuration" {
+		name, _ := fields["name"].(string)
+		url, _ := fields["url"].(string)
+		return name != "" && url == ""
+	}
 	selector, _ := fields[moduleRefSelector].(string)
-	fromRepository, _ := fields[moduleRefRepository].(bool)
-	return selector != "" || fromRepository
+	return selector != ""
 }
 
 // hasModuleRefs reports whether a version's modules reference the repository
@@ -84,7 +94,7 @@ func (v DeploymentVersionSpec) hasModuleRefs() bool {
 	modules, _ := jsonValue(v.modules())
 	list, _ := modules.([]any)
 	for _, entry := range moduleEntries(list) {
-		if isRepositoryRef(entry.fields) {
+		if isRepositoryRef(entry.kind, entry.fields) {
 			return true
 		}
 	}
@@ -110,13 +120,12 @@ func resolveModules(ctx context.Context, client *api.Client, version DeploymentV
 	var refs []moduleRef
 	for _, entry := range moduleEntries(modules) {
 		fields := entry.fields
-		if !isRepositoryRef(fields) {
+		if !isRepositoryRef(entry.kind, fields) {
 			continue
 		}
 		selector, _ := fields[moduleRefSelector].(string)
 		prereleases, _ := fields[moduleRefPrereleases].(bool)
 		name, _ := fields["name"].(string)
-		exact, _ := fields["version"].(string)
 		explicitURL, _ := fields["url"].(string)
 		ref := moduleRef{path: entry.path, selector: selector}
 		for _, key := range moduleRefKeys {
@@ -128,14 +137,12 @@ func resolveModules(ctx context.Context, client *api.Client, version DeploymentV
 			softwareType, _ := fields["softwareType"].(string)
 			ref.label = entry.kind + " " + name
 			list := func() ([]repositoryVersion, error) { return listFirmwareVersions(ctx, client, name) }
-			lookup := func() (string, error) { return lookupFirmwareVersionURL(ctx, client, name, exact) }
 			if entry.kind == "software" {
 				list = func() ([]repositoryVersion, error) { return listSoftwareVersions(ctx, client, name, softwareType) }
-				lookup = func() (string, error) { return lookupSoftwareVersionURL(ctx, client, name, softwareType, exact) }
 			}
-			resolved, urlLookup, err := resolveVersion(exact, selector, prereleases, list, lookup)
+			resolved, urlLookup, err := resolveVersion("", selector, prereleases, list, nil)
 			if err != nil {
-				return nil, nil, fmt.Errorf("%s (%s): %w", ref.label, versionLabel(exact, selector), err)
+				return nil, nil, fmt.Errorf("%s (%s): %w", ref.label, versionLabel("", selector), err)
 			}
 			fields["version"] = resolved
 			ref.version = resolved
@@ -174,10 +181,10 @@ func moduleSkeleton(version DeploymentVersionSpec) []any {
 	modules := version.copyModules()
 	for _, entry := range moduleEntries(modules) {
 		fields := entry.fields
-		if !isRepositoryRef(fields) {
+		if !isRepositoryRef(entry.kind, fields) {
 			continue
 		}
-		if selector, _ := fields[moduleRefSelector].(string); selector != "" {
+		if entry.kind != "configuration" {
 			delete(fields, "version")
 		}
 		if url, _ := fields["url"].(string); url == "" {
@@ -225,53 +232,47 @@ func describeModuleRefs(refs []moduleRef) string {
 }
 
 // validateModuleRefs checks the repository references of a version's
-// modules: firmware and software need a name and either an exact version or
-// a valid versionSelector, configuration needs a name
+// modules: a firmware or software reference needs a name and a valid
+// versionSelector and no version (a version is sent as written), and the
+// removed fromRepository is rejected with a hint
 func validateModuleRefs(label string, version DeploymentVersionSpec) []string {
 	var errs []string
 	modules := version.copyModules()
 	for _, entry := range moduleEntries(modules) {
 		fields := entry.fields
 		entryLabel := fmt.Sprintf("%s.modules.%s", label, entry.path)
-		if _, ok := fields[moduleRefRepository]; ok {
-			if _, isBool := fields[moduleRefRepository].(bool); !isBool {
-				errs = append(errs, entryLabel+": fromRepository must be true or false")
-				continue
-			}
+		if _, ok := fields[moduleRefRemoved]; ok {
+			errs = append(errs, entryLabel+": fromRepository is no longer supported: give firmware and software a versionSelector (an exact version such as \"1.2.3\" or \"=nightly\" pins it), and a configuration entry a name and no url")
+			continue
 		}
-		if raw, ok := fields[moduleRefSelector]; ok {
+		raw, hasSelector := fields[moduleRefSelector]
+		if hasSelector {
 			if _, isString := raw.(string); !isString {
 				errs = append(errs, entryLabel+": versionSelector must be a string")
 				continue
 			}
 		}
 		selector, _ := fields[moduleRefSelector].(string)
-		if !isRepositoryRef(fields) {
+		if entry.kind == "configuration" {
+			if hasSelector {
+				errs = append(errs, entryLabel+": versionSelector is only supported for firmware and software (a configuration entry with a name and no url is looked up in the repository)")
+			}
+			continue
+		}
+		if selector == "" {
 			if _, ok := fields[moduleRefPrereleases]; ok {
 				errs = append(errs, entryLabel+": includePrereleases needs versionSelector")
 			}
 			continue
 		}
-		name, _ := fields["name"].(string)
-		if strings.TrimSpace(name) == "" {
+		if name, _ := fields["name"].(string); strings.TrimSpace(name) == "" {
 			errs = append(errs, entryLabel+": name is required to look the item up in the repository")
 		}
-		if entry.kind == "configuration" {
-			if selector != "" {
-				errs = append(errs, entryLabel+": versionSelector is only supported for firmware and software (use fromRepository: true)")
-			}
-			continue
+		if _, ok := fields["version"]; ok {
+			errs = append(errs, entryLabel+": version and versionSelector are mutually exclusive (put an exact version in versionSelector to pin it from the repository)")
 		}
-		version, _ := fields["version"].(string)
-		switch {
-		case selector != "" && version != "":
-			errs = append(errs, entryLabel+": version and versionSelector are mutually exclusive")
-		case selector == "" && version == "":
-			errs = append(errs, entryLabel+": version or versionSelector is required to look the item up in the repository")
-		case selector != "":
-			if _, err := ParseVersionSelector(selector); err != nil {
-				errs = append(errs, fmt.Sprintf("%s: versionSelector: %v", entryLabel, err))
-			}
+		if _, err := ParseVersionSelector(selector); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: versionSelector: %v", entryLabel, err))
 		}
 	}
 	return errs

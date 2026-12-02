@@ -748,7 +748,7 @@ func TestSyncDeploymentManagerRepositoryReferences(t *testing.T) {
 
 	module := softwareRef("tedge", "latest")
 	module["payload"].(map[string]any)["configuration"] = []any{
-		map[string]any{"name": "agent-config", "type": "agent", "fromRepository": true},
+		map[string]any{"name": "agent-config", "type": "agent"},
 	}
 	spec := DeploymentSpec{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
@@ -836,18 +836,22 @@ func TestValidateModuleRefs(t *testing.T) {
 			DeploymentVersionSpec{Version: "ok", Modules: module(map[string]any{
 				"firmware": map[string]any{"name": "image", "versionSelector": "^1.0", "includePrereleases": true},
 				"software": []any{
-					map[string]any{"name": "tedge", "version": "1.0", "fromRepository": true},
+					map[string]any{"name": "tedge", "versionSelector": "1.0"},
+					map[string]any{"name": "nightly-build", "versionSelector": "=nightly"},
 					map[string]any{"name": "plain", "version": "latest"},
 				},
-				"configuration": []any{map[string]any{"name": "cfg", "type": "agent", "fromRepository": true}},
+				"configuration": []any{
+					map[string]any{"name": "cfg", "type": "agent"},
+					map[string]any{"type": "agent", "url": "https://example.com/cfg"},
+				},
 			})},
 			DeploymentVersionSpec{Version: "bad", Modules: module(map[string]any{
 				"firmware": map[string]any{"versionSelector": "latest", "version": "1.0"},
 				"software": []any{
 					map[string]any{"name": "a", "versionSelector": "not a selector"},
-					map[string]any{"name": "b", "fromRepository": true},
+					map[string]any{"name": "b", "version": "1", "fromRepository": true},
 					map[string]any{"name": "c", "version": "1", "includePrereleases": true},
-					map[string]any{"name": "d", "fromRepository": "yes"},
+					map[string]any{"name": "d", "versionSelector": 1},
 				},
 				"configuration": []any{map[string]any{"name": "cfg", "versionSelector": "latest"}},
 			})},
@@ -859,13 +863,30 @@ func TestValidateModuleRefs(t *testing.T) {
 		"versions[1].modules.0.payload.firmware: name is required",
 		"versions[1].modules.0.payload.firmware: version and versionSelector are mutually exclusive",
 		"versions[1].modules.0.payload.software.0: versionSelector:",
-		"versions[1].modules.0.payload.software.1: version or versionSelector is required",
+		"versions[1].modules.0.payload.software.1: fromRepository is no longer supported",
 		"versions[1].modules.0.payload.software.2: includePrereleases needs versionSelector",
-		"versions[1].modules.0.payload.software.3: fromRepository must be true or false",
+		"versions[1].modules.0.payload.software.3: versionSelector must be a string",
 		"versions[1].modules.0.payload.configuration.0: versionSelector is only supported for firmware and software",
 	} {
 		assert.Contains(t, joined, want)
 	}
+}
+
+func TestSyncDeploymentManagerExactVersionReference(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{"tedge": {"1.5.0", "1.6.0"}}
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	spec := DeploymentSpec{Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("tedge", "1.5.0")}})}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r := dmResults(s)["fleet@1.0"]
+	require.Equal(t, ActionCreated, r.Action, r.Err)
+	assert.Contains(t, r.Detail, "software tedge 1.5.0")
+
+	// A pinned version is not newer when the repository is
+	s.Results = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Equal(t, "", dmResults(s)["fleet@1.0"].Detail)
 }
 
 func TestGateConfigurationDurations(t *testing.T) {

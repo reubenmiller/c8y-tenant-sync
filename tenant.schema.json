@@ -648,7 +648,7 @@
             "type": "object"
           },
           "type": "array",
-          "description": "Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware, software, configuration and parameters; a published version is immutable, so changed modules need a new version. A firmware or software entry with versionSelector (or fromRepository: true and an exact version) and a configuration entry with fromRepository: true and a name are looked up in the tenant's repository when the version is created or a draft is synced (the version and url are filled in); a published version keeps what it was published with"
+          "description": "Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware, software, configuration and parameters; a published version is immutable, so changed modules need a new version. A firmware or software entry with a versionSelector (latest, ^1.6 or an exact version such as 1.2.3) and a configuration entry with a name and no url are looked up in the tenant's repository when the version is created or a draft is synced (the version and url are filled in); a published version keeps what it was published with"
         }
       },
       "additionalProperties": false,
@@ -1856,7 +1856,7 @@
         },
         "versionSelector": {
           "type": "string",
-          "description": "Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or \u003e=1.0 \u003c2.0); mutually exclusive with version",
+          "description": "Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest), a semver constraint selecting the highest matching version (e.g. ^1.2 or \u003e=1.0 \u003c2.0), an exact version (1.2.3) or =\u003cversion\u003e for a version which is not semver (=nightly); mutually exclusive with version",
           "examples": [
             "latest",
             "latest-1",
@@ -1893,7 +1893,7 @@
         },
         "versionSelector": {
           "type": "string",
-          "description": "Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or \u003e=1.0 \u003c2.0); mutually exclusive with version",
+          "description": "Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest), a semver constraint selecting the highest matching version (e.g. ^1.2 or \u003e=1.0 \u003c2.0), an exact version (1.2.3) or =\u003cversion\u003e for a version which is not semver (=nightly); mutually exclusive with version",
           "examples": [
             "latest",
             "latest-1",

@@ -1419,7 +1419,7 @@ type ProfileFirmwareRef struct {
 	Version string `yaml:"version" json:"version,omitempty" jsonschema:"description=Exact firmware version (must exist in the tenant unless url is set); mutually exclusive with versionSelector"`
 
 	// VersionSelector selects the version by semver when the manifest is applied
-	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
+	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest)\\, a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0)\\, an exact version (1.2.3) or =<version> for a version which is not semver (=nightly); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
 
 	// IncludePrereleases considers prerelease versions (e.g. 1.2.0-rc1) for
 	// versionSelector
@@ -1432,7 +1432,7 @@ type ProfileSoftwareRef struct {
 	Version string `yaml:"version" json:"version,omitempty" jsonschema:"description=Exact software version (must exist in the tenant unless url is set); mutually exclusive with versionSelector"`
 
 	// VersionSelector selects the version by semver when the manifest is applied
-	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
+	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest)\\, a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0)\\, an exact version (1.2.3) or =<version> for a version which is not semver (=nightly); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
 
 	// IncludePrereleases considers prerelease versions (e.g. 1.2.0-rc1) for
 	// versionSelector

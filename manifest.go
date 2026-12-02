@@ -473,6 +473,72 @@ type MicroserviceSpec struct {
 	// KeepBinaries limits the number of binaries (versions) kept by a
 	// microservice with a source
 	KeepBinaries int `yaml:"keepBinaries" json:"keepBinaries,omitempty" jsonschema:"description=With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run\\, but the active binary is always kept. 0 or omitted keeps all binaries,minimum=0,example=3"`
+
+	// Wait waits until an uploaded binary is running and ready
+	Wait *MicroserviceWaitSpec `yaml:"wait" json:"wait,omitempty" jsonschema:"description=With a source: wait until an uploaded binary is active and its instances are running and ready (the default comes from --wait). Nothing is waited for when no binary is uploaded"`
+}
+
+// Values of microservices[].wait.mode and --wait
+const (
+	WaitModeNone     = "none"
+	WaitModeDeferred = "deferred"
+	WaitModeBlocking = "blocking"
+)
+
+// WaitModes are the values of microservices[].wait.mode and --wait
+var WaitModes = []string{WaitModeNone, WaitModeDeferred, WaitModeBlocking}
+
+// Values of microservices[].wait.onFailure
+const (
+	WaitOnFailureFail     = "fail"
+	WaitOnFailureRollback = "rollback"
+)
+
+// DefaultMicroserviceWaitTimeout is how long an uploaded microservice is
+// waited for when wait.timeout is not set
+const DefaultMicroserviceWaitTimeout = 5 * time.Minute
+
+// MicroserviceWaitSpec declares how to wait until an uploaded microservice
+// binary is running and ready
+type MicroserviceWaitSpec struct {
+	Mode      string `yaml:"mode" json:"mode,omitempty" jsonschema:"description=none: the entry is done when the upload succeeds; deferred: checked together with the other deferred microservices after the last section; blocking: the section waits before the next entry (default: --wait\\, else none),enum=none,enum=deferred,enum=blocking"`
+	Timeout   string `yaml:"timeout" json:"timeout,omitempty" jsonschema:"description=How long to wait before the entry fails (Go duration; default 5m),example=5m"`
+	OnFailure string `yaml:"onFailure" json:"onFailure,omitempty" jsonschema:"description=fail (default) reports the entry as failed; rollback also makes the previously active binary active again,enum=fail,enum=rollback"`
+}
+
+// timeout returns the parsed timeout (validated by Manifest.Validate)
+func (w *MicroserviceWaitSpec) timeout() time.Duration {
+	if w == nil || w.Timeout == "" {
+		return DefaultMicroserviceWaitTimeout
+	}
+	d, err := time.ParseDuration(w.Timeout)
+	if err != nil || d <= 0 {
+		return DefaultMicroserviceWaitTimeout
+	}
+	return d
+}
+
+// rollback reports whether the previous binary is made active again when
+// the uploaded one doesn't become ready in time
+func (w *MicroserviceWaitSpec) rollback() bool {
+	return w != nil && w.OnFailure == WaitOnFailureRollback
+}
+
+// validate returns the problems of the wait settings
+func (w *MicroserviceWaitSpec) validate() []string {
+	var errs []string
+	if w.Mode != "" && !slices.Contains(WaitModes, w.Mode) {
+		errs = append(errs, fmt.Sprintf("wait.mode must be one of %s, got %q", strings.Join(WaitModes, ", "), w.Mode))
+	}
+	if w.Timeout != "" {
+		if d, err := time.ParseDuration(w.Timeout); err != nil || d <= 0 {
+			errs = append(errs, fmt.Sprintf("wait.timeout must be a positive duration such as 5m, got %q", w.Timeout))
+		}
+	}
+	if w.OnFailure != "" && w.OnFailure != WaitOnFailureFail && w.OnFailure != WaitOnFailureRollback {
+		errs = append(errs, fmt.Sprintf("wait.onFailure must be %s or %s, got %q", WaitOnFailureFail, WaitOnFailureRollback, w.OnFailure))
+	}
+	return errs
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -526,13 +592,19 @@ type ApplicationSpec struct {
 	// tenant (and never created/uploaded, even when a source is given).
 	Subscribed *bool `yaml:"subscribed" json:"subscribed,omitempty" jsonschema:"description=Desired subscription state (defaults to true when omitted); false unsubscribes the application from the target tenant"`
 
-	// Key used when creating the application (defaults to
-	// <name>-application-key, prefixed with the tenant ID when an
-	// application of the same name owned by another tenant exists)
-	Key string `yaml:"key" json:"key,omitempty" jsonschema:"description=With a source: application key used when creating the application (defaults to <name>-application-key; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID)"`
+	// Key of the application (defaults to <name>-application-key, prefixed
+	// with the tenant ID when an application of the same name owned by
+	// another tenant exists). When set, it is kept in sync on every run.
+	Key string `yaml:"key" json:"key,omitempty" jsonschema:"description=With a source: application key (defaults to <name>-application-key when it is created; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID). When set\\, it is also kept in sync on every run"`
 
-	// ContextPath used when creating the application (defaults to the name)
-	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=With a source: context path used when creating the application (defaults to the name)"`
+	// ContextPath of the application (defaults to the name). When set, it is
+	// kept in sync on every run.
+	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=With a source: context path of the application (defaults to the name when it is created). When set\\, it is also kept in sync on every run\\, so changing it moves the existing application to the new context path"`
+
+	// RenamedFrom are previous names of the application: a tenant-owned
+	// application found only under a previous name is renamed instead of
+	// creating a second application
+	RenamedFrom []string `yaml:"renamedFrom" json:"renamedFrom,omitempty" jsonschema:"description=With a source: previous names of the application. When the owner tenant has no web application with the name but exactly one with a previous name\\, that application is renamed in place (keeping its binaries\\, extensions and subscriptions) instead of creating a second one; fails as ambiguous when both the name and a previous name exist,example=my-old-app"`
 
 	// Description of an application with a source. Defaults to the
 	// description of the application it replaces
@@ -932,7 +1004,8 @@ var UserIfMissingValues = []string{UserIfMissingCreate, UserIfMissingSkip, UserI
 
 // UserWarnings reports entries which are valid but likely a mistake: an
 // empty list with mode exact removes everything (all inventory roles or
-// global roles of a user, all permissions of a global role)
+// global roles of a user, all permissions of a global role), and a
+// microservice rollback without a previous binary to go back to
 func (m *Manifest) UserWarnings() []string {
 	var warnings []string
 	for i, user := range m.Users {
@@ -956,6 +1029,12 @@ func (m *Manifest) UserWarnings() []string {
 	}
 	if dm := m.DeploymentManager; dm != nil && dm.Deployments.Exact() && dm.Deployments.Len() == 0 {
 		warnings = append(warnings, "deploymentManager.deployments: mode exact without items deletes every deployment of the Deployment Manager with all its versions")
+	}
+	for i, ms := range m.Microservices {
+		if ms.Wait.rollback() && ms.KeepBinaries == 1 {
+			warnings = append(warnings, fmt.Sprintf(
+				"microservices[%d].wait.onFailure: rollback with keepBinaries: 1 keeps no previous binary of %q to go back to (keep 2 or more)", i, ms.Name))
+		}
 	}
 	return warnings
 }
@@ -1877,6 +1956,9 @@ func (m *Manifest) validateMerged() error {
 		if ms.KeepBinaries > 0 && ms.Source == nil {
 			errs = append(errs, fmt.Sprintf("microservices %q: keepBinaries requires a source", ms.Name))
 		}
+		if ms.Wait != nil && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: wait requires a source (only an uploaded binary is waited for)", ms.Name))
+		}
 	}
 	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
@@ -1994,6 +2076,11 @@ func (m *Manifest) Validate() error {
 		if ms.KeepBinaries < 0 {
 			errs = append(errs, fmt.Sprintf("microservices[%d]: keepBinaries must not be negative", i))
 		}
+		if ms.Wait != nil {
+			for _, err := range ms.Wait.validate() {
+				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
+			}
+		}
 	}
 	extensionNames := map[string]bool{}
 	for i, ext := range m.Extensions {
@@ -2041,6 +2128,22 @@ func (m *Manifest) Validate() error {
 		if app.Description != "" && app.Source == nil {
 			errs = append(errs, fmt.Sprintf("applications[%d]: description requires a source", i))
 		}
+		if len(app.RenamedFrom) > 0 && app.Source == nil {
+			errs = append(errs, fmt.Sprintf("applications[%d]: renamedFrom requires a source", i))
+		}
+		previousNames := make(map[string]bool, len(app.RenamedFrom))
+		for j, previous := range app.RenamedFrom {
+			prefix := fmt.Sprintf("applications[%d].renamedFrom[%d]", i, j)
+			switch {
+			case strings.TrimSpace(previous) == "":
+				errs = append(errs, prefix+": previous name must not be empty")
+			case previous == app.Name:
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is the name of the application", prefix, previous))
+			case previousNames[previous]:
+				errs = append(errs, fmt.Sprintf("%s: duplicate previous name %q", prefix, previous))
+			}
+			previousNames[previous] = true
+		}
 		if app.KeepBinaries < 0 {
 			errs = append(errs, fmt.Sprintf("applications[%d]: keepBinaries must not be negative", i))
 		} else if app.KeepBinaries > 0 && app.Source == nil {
@@ -2073,6 +2176,7 @@ func (m *Manifest) Validate() error {
 			seen[ext.Name] = true
 		}
 	}
+	errs = append(errs, validateApplicationRenames(m.Applications)...)
 	errs = append(errs, validateDeviceGroups("deviceGroups", m.DeviceGroups, false)...)
 	absentGroupPaths, absentGroupNames := absentDeviceGroups(m.DeviceGroups)
 	errs = append(errs, validateSmartGroups(m.SmartGroups)...)
@@ -2468,4 +2572,32 @@ func (s *SoftwareSpec) TypeMappings() []TypeMapping {
 		})
 	}
 	return mappings
+}
+
+// validateApplicationRenames checks that a previous name of a web
+// application is not declared as an application of its own, nor is the
+// previous name of two applications
+func validateApplicationRenames(apps []ApplicationSpec) []string {
+	var errs []string
+	names := make(map[string]bool, len(apps))
+	for _, app := range apps {
+		names[app.Name] = true
+	}
+	renamedTo := map[string]string{}
+	for i, app := range apps {
+		for j, previous := range app.RenamedFrom {
+			if strings.TrimSpace(previous) == "" || previous == app.Name {
+				continue
+			}
+			prefix := fmt.Sprintf("applications[%d].renamedFrom[%d]", i, j)
+			if names[previous] {
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is also declared as an application", prefix, previous))
+			}
+			if other, ok := renamedTo[previous]; ok && other != app.Name {
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is also a previous name of %q", prefix, previous, other))
+			}
+			renamedTo[previous] = app.Name
+		}
+	}
+	return errs
 }

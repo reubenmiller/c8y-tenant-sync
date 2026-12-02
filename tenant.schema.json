@@ -124,11 +124,21 @@
         },
         "key": {
           "type": "string",
-          "description": "With a source: application key used when creating the application (defaults to \u003cname\u003e-application-key; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID)"
+          "description": "With a source: application key (defaults to \u003cname\u003e-application-key when it is created; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID). When set, it is also kept in sync on every run"
         },
         "contextPath": {
           "type": "string",
-          "description": "With a source: context path used when creating the application (defaults to the name)"
+          "description": "With a source: context path of the application (defaults to the name when it is created). When set, it is also kept in sync on every run, so changing it moves the existing application to the new context path"
+        },
+        "renamedFrom": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "my-old-app"
+            ]
+          },
+          "type": "array",
+          "description": "With a source: previous names of the application. When the owner tenant has no web application with the name but exactly one with a previous name, that application is renamed in place (keeping its binaries, extensions and subscriptions) instead of creating a second one; fails as ambiguous when both the name and a previous name exist"
         },
         "description": {
           "type": "string",
@@ -1759,6 +1769,10 @@
           "examples": [
             3
           ]
+        },
+        "wait": {
+          "$ref": "#/$defs/MicroserviceWaitSpec",
+          "description": "With a source: wait until an uploaded binary is active and its instances are running and ready (the default comes from --wait). Nothing is waited for when no binary is uploaded"
         }
       },
       "additionalProperties": false,
@@ -1766,6 +1780,36 @@
       "required": [
         "name"
       ]
+    },
+    "MicroserviceWaitSpec": {
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "none",
+            "deferred",
+            "blocking"
+          ],
+          "description": "none: the entry is done when the upload succeeds; deferred: checked together with the other deferred microservices after the last section; blocking: the section waits before the next entry (default: --wait, else none)"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "How long to wait before the entry fails (Go duration; default 5m)",
+          "examples": [
+            "5m"
+          ]
+        },
+        "onFailure": {
+          "type": "string",
+          "enum": [
+            "fail",
+            "rollback"
+          ],
+          "description": "fail (default) reports the entry as failed; rollback also makes the previously active binary active again"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "NamedSourceSpec": {
       "properties": {

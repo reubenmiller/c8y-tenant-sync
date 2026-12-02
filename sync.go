@@ -162,6 +162,10 @@ type Syncer struct {
 	// Targets overrides the manifest targets section (set from CLI flags)
 	Targets *TargetsSpec
 
+	// WaitMode is the default wait.mode of the microservices uploaded in
+	// the run (set from --wait; empty means none)
+	WaitMode string
+
 	Results []ChangeResult
 
 	// activeTarget is the tenant currently being applied
@@ -188,6 +192,9 @@ type Syncer struct {
 	appSelfLinks map[string]string
 	// appOwners caches the owner tenant of applications by name
 	appOwners map[string]string
+	// appRenames holds the former name of the web applications renamed in
+	// this run (by the cache key of their self link)
+	appRenames map[string]string
 	// extensionsDone and appExtensionsDone hold the extensions uploaded and
 	// the applications whose extensions were installed, which happens once
 	// per run in the tenant running the sync (not once per target)
@@ -211,6 +218,12 @@ type Syncer struct {
 	// the IDs of those created in this run by domain (lower case)
 	tenantSpecs    []ChildTenantSpec
 	createdTenants map[string]string
+
+	// microserviceWaits are the uploaded microservices to wait for, by
+	// name (once per run, not per target), and waitInterval the time
+	// between two readiness checks (default: defaultWaitInterval)
+	microserviceWaits map[string]*microserviceWait
+	waitInterval      time.Duration
 
 	// mu guards Results and the printed output: command groups record
 	// results from concurrent goroutines
@@ -240,7 +253,12 @@ func (s *Syncer) recordLocked(section, item string, action Action, detail string
 		Err:     err,
 	}
 	s.Results = append(s.Results, result)
+	printResult(result)
+}
 
+// printResult prints a result line to the console
+func printResult(result ChangeResult) {
+	action, section, detail, err := result.Action, result.Section, result.Detail, result.Err
 	symbol := map[Action]string{
 		ActionCreated:   "✚",
 		ActionUpdated:   "↻",
@@ -440,9 +458,13 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Description())
 		}
 		if err := s.applyTarget(targetCtx, ctx, manifest, only); err != nil {
+			// The microservices uploaded so far are still waited for,
+			// so the report tells whether they started
+			s.WaitForMicroservices(ctx)
 			return err
 		}
 	}
+	s.WaitForMicroservices(ctx)
 	return nil
 }
 

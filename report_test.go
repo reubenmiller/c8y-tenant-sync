@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -456,4 +457,49 @@ func TestRunGitHubSummaryOnFailure(t *testing.T) {
 	runErr, _, _ := runCaptured(t, "run", manifest, "--only", SectionTenantOptions)
 	assert.ErrorIs(t, runErr, errExitFailures)
 	assert.Contains(t, readText(t, summary), "## Tenant sync report: failed")
+}
+
+// TestReportFailureCategories keeps the README section "Moving from the
+// microservice-deployer" honest: pipelines tell download failures from
+// subscription failures by the section and detail of a failed item, and an
+// aborted run (such as a failed tenant lookup) by the top-level error
+func TestReportFailureCategories(t *testing.T) {
+	f := fakeApplicationTenant(t, builtinApps())
+	f.JSON("POST /tenant/tenants/t123/applications", http.StatusInternalServerError, map[string]any{
+		"error": "general/internalError", "message": "subscription failed",
+	})
+	s := newFakeSyncer(t, f)
+	missing := filepath.Join(t.TempDir(), "missing", "my-service.zip")
+
+	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{
+		{Name: "own-service"},
+		{Name: "my-service", Source: &Source{Path: missing}},
+	}))
+
+	runErr := errors.New("targets did not match any tenant")
+	raw, err := json.Marshal(BuildRunReport(s.Results, nil, "tenant.yaml", "", time.Now(), time.Second, false, runErr))
+	require.NoError(t, err)
+	var report RunReport
+	require.NoError(t, json.Unmarshal(raw, &report))
+
+	assert.Equal(t, ReportStatusFailed, report.Summary.Status)
+	assert.Equal(t, "targets did not match any tenant", report.Error)
+
+	failed := map[string]ReportResult{}
+	for _, result := range report.Results {
+		if result.Action == ActionFailed {
+			failed[result.Item] = result
+		}
+	}
+	require.Len(t, failed, 2)
+
+	download := failed["my-service"]
+	assert.Equal(t, SectionMicroservices, download.Section)
+	assert.Equal(t, "resolve source", download.Detail, "download failures")
+	assert.Contains(t, download.Error, missing, "the error names the source")
+
+	subscription := failed["own-service"]
+	assert.Equal(t, SectionMicroservices, subscription.Section)
+	assert.Equal(t, "subscribe", subscription.Detail, "subscription failures")
+	assert.NotEmpty(t, subscription.Error)
 }

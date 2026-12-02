@@ -198,6 +198,13 @@ microservices:
     # Delete the oldest binaries beyond this number (the active one is
     # always kept); omit to keep every uploaded binary
     keepBinaries: 3
+    # After an upload, wait until the microservice is running and ready:
+    # deferred checks it after the last section, together with the other
+    # deferred microservices; blocking waits before the next entry
+    wait:
+      mode: deferred
+      timeout: 5m
+      onFailure: rollback # make the previous binary active again
 
   # A file from an http(s) server, with the credentials of a named source
   # (see sources below)
@@ -260,6 +267,16 @@ applications:
       - my-widget-plugin
       - name: old-widget-plugin
         installed: false
+
+  # A web application which was renamed: when no tenant-owned application has
+  # the name but one has a previous name, that one is renamed in place
+  # (keeping its binaries, extensions and subscriptions) instead of creating
+  # a second application. key and contextPath, when set, are kept in sync on
+  # every run, so changing contextPath moves the application
+  # - name: acme-portal
+  #   renamedFrom: [portal]
+  #   contextPath: acme-portal
+  #   source: {path: ./build/acme-portal-1.4.0.zip}
 
 # Create a tree of device groups (regions, sites, production lines, ...). A
 # group is identified by its name within its parent; missing groups are created

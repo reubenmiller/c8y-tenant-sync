@@ -159,6 +159,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file) |
 | `export` | Create a manifest from the current state of the tenant (`--output-file file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
 | `bundle [path] --output-file file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
+| `import msd` | Create a manifest from a microservice-deployer configuration (`--env-file file`, or the environment), see [Importing a microservice-deployer configuration](#importing-a-microservice-deployer-configuration) |
 
 ### Run flags
 
@@ -183,6 +184,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
 | `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
 | `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
+| `--wait` | `none` | Wait until the microservices uploaded in the run are ready: `none`, `deferred` or `blocking`; the default for entries without `wait.mode`, see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready) |
 | `--verbose` | | Detailed logging |
 | `--debug` | | Verbose logging + HTTP request/response details |
 
@@ -1293,6 +1295,46 @@ microservices:
 - Keep at least 2 to be able to go back to the previous binary. A failed deletion fails the entry, but the other binaries are still deleted and the microservice is still subscribed.
 - `keepBinaries` requires a `source` (possibly from another file, see [`include`](#composing-manifests)). `--dry` reports the limit in the planned entry, without listing the binaries.
 
+#### Waiting until a microservice is ready
+
+An upload is done when the request succeeds, but the microservice can take minutes to pull its image and start, and can fail its probes after that. With `wait`, the run checks that an uploaded binary starts:
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    wait:
+      mode: deferred               # or: blocking, none (default)
+      timeout: 5m                  # fail the entry when it isn't ready by then (default 5m)
+      onFailure: rollback          # or: fail (default)
+```
+
+| `wait.mode` | Behavior | Use it when |
+|-------------|----------|-------------|
+| `none` (default) | The entry is done when the upload succeeds | Readiness doesn't matter to the run |
+| `deferred` | The run carries on with the other entries and sections. The deferred microservices are checked together, after the last section (of the last target tenant), and an entry which isn't ready by its timeout fails then | Most deployments: the waits overlap with the rest of the run and with each other |
+| `blocking` | The section waits for this microservice before the next entry | Something later in the run needs it: a web application or extension which calls it, a `commands` step, or another microservice which depends on it |
+
+- A microservice is ready when its active binary is the uploaded one and each of its status objects (type `c8y_Application_<id>`, what the Status tab of the microservice in the Administration application shows) reports `Up`, with as many active instances as desired, no instances beyond those (an update still running the previous instances), and a status written after the upload. The status is checked every 5 seconds, from the tenant running the sync.
+- The outcome is added to the result of the upload:
+
+```
+  ↻ [microservices] my-service (updated): version 1.3.2 -> 1.4.0 (uploaded my-service-1.4.0.zip); ready (2/2 instances ready)
+  ✗ [microservices] my-service (failed): version 1.3.2 -> 1.4.0 (uploaded my-service-1.4.0.zip); rolled back to 1.3.2: version 1.4.0 not ready after 5m (0/2 instances ready, status Unavailable)
+```
+
+- Only a binary uploaded in this run is waited for, once it is subscribed: a microservice whose version is already active is not checked. With `--dry` nothing is uploaded, so nothing is waited for; the planned entry mentions the wait.
+- `--wait none|deferred|blocking` sets the mode for the entries without `wait.mode`, so the manifest can stay the same between a quick dev run and a careful production run. `wait` requires a `source`, and an [`include`](#composing-manifests)d file can set some of its fields and leave the others to the base file.
+
+**Rollback.** `onFailure: rollback` makes the previously active binary active again when the new one doesn't become ready in time. The entry is still reported as failed, with the version it went back to.
+
+- It needs the previous binary to be kept: `keepBinaries` (see [above](#keeping-old-microservice-binaries)) of 2 or more, or unset. `c8y tenant-sync validate` warns about `onFailure: rollback` with `keepBinaries: 1`.
+- A microservice which was new in this run has nothing to go back to: it stays in place, failed (`nothing to roll back to (no previous binary)`).
+- [Manifest overrides](#manifest-overrides) are part of the uploaded binary's manifest, so a rollback also restores the previous size and roles.
+- The rolled back microservice is not waited for again: its previous binary was known to run, and a second wait would make a failed run even slower.
+- Web applications have no readiness to check, so `wait` applies to microservices only.
+
 #### Web applications from releases (cloning built-in applications)
 
 An `applications` entry with a `source` keeps a web application, owned by the tenant running the sync, at the version of its source. This is how a tenant clones a built-in application such as Device Management and keeps the clone up to date with the releases published at [Cumulocity-IoT/devicemanagement](https://github.com/Cumulocity-IoT/devicemanagement/releases):
@@ -1311,7 +1353,7 @@ applications:
 
 On each run:
 
-- Only an application owned by the tenant running the sync counts as existing. The built-in `devicemanagement` application owned by the `management` tenant is left alone, and a tenant-owned copy with the same name and context path is created. That copy then replaces the subscribed application for the tenant. Its key defaults to `<tenant>-<name>-application-key`, since the built-in application already uses `<name>-application-key`; set `key` to choose another. The key is only used when the copy is created. Like any manifest value it can use environment variables, for example `key: ${C8Y_TENANT}-dm-key` (c8y passes `C8Y_TENANT` to the extension; set it yourself when running the binary directly, otherwise the reference is left as written).
+- Only an application owned by the tenant running the sync counts as existing. The built-in `devicemanagement` application owned by the `management` tenant is left alone, and a tenant-owned copy with the same name and context path is created. That copy then replaces the subscribed application for the tenant. Its key defaults to `<tenant>-<name>-application-key`, since the built-in application already uses `<name>-application-key`; set `key` to choose another. An explicit `key` is kept in sync on every run (see [renaming web applications](#renaming-web-applications-and-changing-keys)). Like any manifest value it can use environment variables, for example `key: ${C8Y_TENANT}-dm-key` (c8y passes `C8Y_TENANT` to the extension; set it yourself when running the binary directly, otherwise the reference is left as written).
 - The copy inherits the `description` of the application it replaces. The inherited description is set when the copy is created, or filled in when the copy has none, but never overwrites a description changed afterwards (for example in the UI). Set `description` in the entry to use your own; an explicit description is kept in sync on every run.
 - The release is listed without downloading it and its version (from the asset filename such as `devicemanagement-1025.15.3.zip`, otherwise the release tag) is compared with the `manifest.version` of the application. The archive is only downloaded and uploaded when the versions differ, so a scheduled run picks up new releases without `--force`:
 
@@ -1353,6 +1395,38 @@ The `management` tenant owns the built-in applications which every tenant uses. 
 ```
   ✗ [applications] devicemanagement (failed): the web application "devicemanagement" would be owned by the management tenant, which owns the built-in applications used by every tenant of the platform: set owner: target to give each target tenant its own copy instead
 ```
+
+#### Renaming web applications and changing keys
+
+A web application is identified by its name. To rename one without creating a second application, list its previous names in `renamedFrom`:
+
+```yaml
+applications:
+  - name: acme-portal
+    renamedFrom: [portal]          # previous names, tried in order
+    contextPath: acme-portal       # optional: also move it to a new context path
+    source:
+      github:
+        repo: acme/portal
+        assets: ["acme-portal-*.zip"]
+```
+
+On each run:
+
+- When the tenant which owns the copy has no web application named `name` but exactly one named in `renamedFrom`, that application is renamed in place. It keeps its ID, binaries, installed extensions and subscriptions, and the rest of the entry (version, description, `keepBinaries`, extensions) is applied to it as usual:
+
+  ```
+    ↻ [applications] acme-portal (updated): renamed from "portal"; context path "portal" -> "acme-portal"; version 1.4.0 already active
+  ```
+
+- Without `contextPath`, the application keeps its context path, so its URL stays the same. Set `contextPath` to move it to a new URL together with the new name.
+- When applications with both the name and a previous name exist, or with several previous names, the entry fails as ambiguous and nothing is changed. Delete the application which is no longer needed (for example one created again under the old name), or remove `renamedFrom` to keep both.
+- Only applications owned by that tenant are renamed (the tenant running the sync, or each target tenant with `owner: target`), never an application of another tenant with a previous name.
+- Once no application has a previous name, `renamedFrom` has no effect and can be removed.
+
+An explicit `key` or `contextPath` is also kept in sync on every run: when the existing application has another key or context path, it is updated (in the same request as a rename), and the result shows the change, for example `key "portal-application-key" -> "acme-portal-key"`. An entry which leaves `key` or `contextPath` out never changes them. The platform rejects a key or context path which another application already uses, and the entry fails with its error. `renamedFrom` and syncing the key and context path apply to web applications with a `source`; the `key` and `contextPath` of a microservice are still only used when it is created.
+
+Validation rejects a previous name which is empty, equal to `name`, listed twice, declared as an application of its own, or a previous name of two entries.
 
 #### UI extensions
 
@@ -2525,6 +2599,108 @@ jobs:
 ```
 
 The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: validation and a dry-run preview on pull requests, applying on `main` after an approval, a nightly drift check, several tenants, and encrypted manifests. The binary also runs on its own with the same `C8Y_*` variables, without go-c8y-cli. Add `--report` to keep a record of each run, see [Run reports](#run-reports).
+
+### Moving from the microservice-deployer
+
+The [microservice-deployer](https://github.com/Cumulocity-IoT/microservice-deployer) exits with a code per failure category and prints what it didn't deliver. tenant-sync has one exit code for every failure: `0` when the run succeeded and `1` when anything failed (a failed item, an aborted run, an invalid manifest, or changes with `--fail-on-change`). The details are in the [JSON report](#run-reports), so a pipeline which branched on the exit code reads the report instead:
+
+```sh
+status=0
+c8y tenant-sync run tenant.yaml --report report.json || status=$?
+
+if [ -f report.json ]; then
+  # Why the run was aborted, if it was
+  jq -r '.error // empty' report.json
+  # One line per failed item: tenant, section, item, detail, error
+  jq -r '.results[] | select(.action == "failed") | [.tenant // "", .section, .item, .detail // "", .error // ""] | @tsv' report.json
+fi
+exit "$status"
+```
+
+`jq -e` turns a question about the report into an exit code, for example to fail only on download failures, or to check the overall status:
+
+```sh
+jq -e '[.results[] | select(.action == "failed" and .detail == "resolve source")] | length == 0' report.json > /dev/null
+jq -e '.summary.status != "failed"' report.json > /dev/null
+```
+
+The report is not written when the run stops before syncing, such as for an invalid manifest or a missing session, so check that the file exists before reading it. Run `c8y tenant-sync validate` as its own step to tell these apart from sync failures.
+
+| Exit code | microservice-deployer category | In tenant-sync |
+|-----------|--------------------------------|----------------|
+| 2 | Download | A failed item in `microservices`, `applications` or `extensions` with `detail` `resolve source`; the `error` names the URL, repository or path. `validate --check-sources` finds most of them before the run |
+| 3 | Platform | A failed item with any other `detail`, such as `lookup`, `create extension`, `upload version 1.2.0` or `deploy web application` |
+| 4 | Subscription | A failed item in `microservices` or `applications` with `detail` `subscribe` or `unsubscribe`. A subscription which only the owner tenant can change is `skipped`, not failed (see [Subscriptions](#subscriptions)) |
+| 5 | Tenant lookup | The top-level `error` of the report, such as `no tenant found with domain "..."`, with `summary.status` `failed`. The run stops before it syncs the tenants, so their items are missing from `results` |
+| 6 | Invalid input | The run stops before syncing, with the problems printed and no report. `validate` reports the same problems |
+| 7 | Plugin install | A failed item in `applications` named `<application>/<extension>`, or `<application>/extensions` for the removal of unlisted extensions with `mode: exact` |
+| 9 | Conflicting configuration | Rejected when the manifest is loaded, like invalid input |
+
+The microservice-deployer's "Undelivered" summary is replaced by:
+
+- the `❌ Failures:` list at the end of the console output, one line per failed item with its section and error,
+- the failed items in `results` of the JSON report (`summary.counts.failed` counts them),
+- the table of changed and failed items in the Markdown report, which GitHub Actions shows in the step summary.
+
+#### Importing a microservice-deployer configuration
+
+`import msd` writes a manifest from the variables of a microservice-deployer configuration, so existing Helm charts don't have to be converted by hand. It reads an env file (as `docker run --env-file` does), or the same variables from the environment when no `--env-file` is given:
+
+```bash
+c8y tenant-sync import msd --env-file credentials.env --output-file tenant.yaml
+c8y tenant-sync run tenant.yaml --dry
+```
+
+| Variable | In the manifest |
+|----------|-----------------|
+| `MICROSERVICE_URLS_STRING`, `APP_URLS_STRING`, `UI_PLUGINS_URLS_STRING` | `microservices`, `applications` and `extensions`, named like the microservice-deployer names microservices: the filename without its extension and version (`oee-bundle-1.2.0.zip` is `oee-bundle`) |
+| `RESOURCE_BASE_URL` | The source of each entry, relative to it: an http(s) server becomes the [named source](#http-sources) `resources`, a `https://api.github.com/repos/<owner>/<repo>/releases/latest` URL a GitHub source with the `*.zip` assets of the latest release, and a `file:///localfs/` file a local `path` (relative to the manifest) |
+| `RESOURCE_USER`, `RESOURCE_PASSWORD` | `username: ${RESOURCE_USER}` and `passwordFrom: {env: RESOURCE_PASSWORD}` of the `resources` source: the credentials are not written to the manifest, so set both variables for the run |
+| `UI_PLUGINS_TAGS`, `UI_PLUGINS_ROLLING_TAGS` | `extensions[].tags`: the tags of both lists (`latest` when `UI_PLUGINS_TAGS` doesn't name the extension). Every tag is moved to the version of the source, see [Rolling tags and rollbacks](#rolling-tags-and-rollbacks) |
+| `UI_PLUGINS_AVAILABILITY` | `extensions[].availability` |
+| `UI_PLUGINS_NO_WEBSDK_STABLE_TAG` | `extensions[].webSdkStableTag` (true unless the variable is `true`) |
+| `UI_PLUGINS_INSTALLS` | `applications[].extensions`. An application which isn't in `APP_URLS_STRING` gets an entry without a source |
+| `MANIFEST_OVERRIDES` | The [manifest overrides](#manifest-overrides) and the `key` of the microservices. A `name` renames the entry, with `renamedFrom` for a web application, and gets the key `<name>-key` as in the microservice-deployer. A list becomes [variants](#several-variants-of-one-microservice) with the same source, each renamed variant with its own `contextPath`. For web applications `name`, `key`, `contextPath` and `description` |
+
+```sh
+# credentials.env
+RESOURCE_BASE_URL=https://artifacts.example.com/c8y/
+RESOURCE_USER=ci
+RESOURCE_PASSWORD=...
+MICROSERVICE_URLS_STRING=sag/oee/10.17.0.0.40/kubernetes-images/oee-bundle.zip
+MANIFEST_OVERRIDES={"oee-bundle": {"resources": {"memory": "4Gi"}}}
+```
+
+becomes:
+
+```yaml
+microservices:
+  - name: oee-bundle
+    source:
+      http:
+        from: resources
+        path: sag/oee/10.17.0.0.40/kubernetes-images/oee-bundle.zip
+        version: 10.17.0.0.40
+    manifest:
+      resources:
+        memory: 4Gi
+sources:
+  resources:
+    http:
+      baseUrl: https://artifacts.example.com/c8y/
+      username: ${RESOURCE_USER}
+      passwordFrom:
+        env: RESOURCE_PASSWORD
+```
+
+The microservice-deployer reads names and versions from the `cumulocity.json` of the downloaded zips, while the import downloads nothing. Everything which needs a review is printed as a warning and listed at the top of the manifest:
+
+- **Names.** Web applications and extensions are named after their files too, so check them against the `name` in their `cumulocity.json`. A GitHub source is named after the repository.
+- **Versions.** When a filename has no version, the version is taken from a folder named like a version (`10.17.0.0.40` above). Without either, set `version` on the http source, otherwise an existing binary is only replaced with `--force`.
+- **`SKIP_SUBSCRIPTION=true`** has no equivalent: every microservice with a source is subscribed to the target tenant.
+- **Other variables** are reported with what replaces them: `RETRY_NUMBER` and `C8Y_SETTINGS_DEFAULTS_TIMEOUT` (`--retries` and `--timeout`), `WAITING_TIME` (`--wait`), `FORCE_UPLOAD` (`--force`) and the deprecated key mappings (`key`). The tenant (`HOST_NAME`, `USERNAME`, `PASSWORD`) comes from the go-c8y-cli session and is not imported.
+
+The manifest is validated before it is written, and `--force` overwrites an existing `--output-file`.
 
 ## Architecture
 

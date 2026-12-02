@@ -69,6 +69,7 @@ The "run" command uses the active go-c8y-cli session.`,
 		newSchemaCmd(),
 		newExportCmd(),
 		newBundleCmd(),
+		newImportCmd(),
 	)
 	addExamplesFlag(root)
 	return root

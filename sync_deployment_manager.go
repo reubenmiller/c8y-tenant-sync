@@ -254,10 +254,26 @@ func safetyConditionsBody(conditions []DeploymentSafetyConditionSpec) []any {
 // differ from the manifest, then syncs its versions
 func (s *Syncer) updateDeployment(ctx context.Context, reader *api.Client, spec DeploymentSpec, current jsonmodels.Deployment) {
 	if spec.PriorityResolution != nil && int64(*spec.PriorityResolution) != current.PriorityResolution() {
+		reason := fmt.Sprintf("priorityResolution %d -> %d", current.PriorityResolution(), *spec.PriorityResolution)
+		if spec.recreatesOn("priorityResolution") {
+			s.recreateDeployment(ctx, reader, spec, current, reason)
+			return
+		}
 		s.record(SectionDeploymentManager, spec.Key, ActionFailed, "priorityResolution",
-			fmt.Errorf("priorityResolution is %d and can not be changed after the deployment is created (the manifest has %d): delete and recreate the deployment, or remove priorityResolution from the manifest",
+			fmt.Errorf("priorityResolution is %d and can not be changed after the deployment is created (the manifest has %d): add priorityResolution to recreateOn to recreate the deployment, delete and recreate it, or remove priorityResolution from the manifest",
 				current.PriorityResolution(), *spec.PriorityResolution))
 		return
+	}
+	if spec.recreatesOn("versions") {
+		existing, _, err := listTargetStates(ctx, reader, spec.Key)
+		if err != nil {
+			s.record(SectionDeploymentManager, spec.Key+"/versions", ActionFailed, "list versions", err)
+			return
+		}
+		if changed := changedPublishedVersions(spec, existing); len(changed) > 0 {
+			s.recreateDeployment(ctx, reader, spec, current, fmt.Sprintf("published version(s) %s differ from the manifest", strings.Join(changed, ", ")))
+			return
+		}
 	}
 
 	changes := deploymentDiff(spec, current)
@@ -266,7 +282,11 @@ func (s *Syncer) updateDeployment(ctx context.Context, reader *api.Client, spec 
 	} else {
 		names := slices.Sorted(maps.Keys(changes))
 		detail := "update " + strings.Join(names, ", ")
+		recreatable := recreatableChanges(spec, changes)
 		if s.DryRun {
+			if len(recreatable) > 0 {
+				detail += " (recreated if the API refuses " + strings.Join(recreatable, ", ") + ": recreateOn)"
+			}
 			s.record(SectionDeploymentManager, spec.Key, ActionPlanned, detail, nil)
 		} else {
 			opts := deployments.UpdateOptions{Body: changes}
@@ -276,7 +296,14 @@ func (s *Syncer) updateDeployment(ctx context.Context, reader *api.Client, spec 
 				opts.IfMatch = strconv.FormatInt(current.GateConfigurationRevision(), 10)
 			}
 			result := s.Client.DeploymentManager.Deployments.Update(ctx, spec.Key, opts)
+			if result.Err != nil && len(recreatable) > 0 && updateRefused(result.Err) {
+				s.recreateDeployment(ctx, reader, spec, current, fmt.Sprintf("the API refused to update %s in place: %s", strings.Join(recreatable, ", "), result.Err))
+				return
+			}
 			if result.Err != nil {
+				if hint := recreateHint(spec, changes); hint != "" && updateRefused(result.Err) {
+					result.Err = fmt.Errorf("%w (%s)", result.Err, hint)
+				}
 				s.record(SectionDeploymentManager, spec.Key, ActionFailed, detail, result.Err)
 				return
 			}
@@ -344,6 +371,8 @@ func deploymentDiff(spec DeploymentSpec, current jsonmodels.Deployment) map[stri
 // (or replaced) in the same run is no longer active when it is deleted.
 func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, order []string, active string) {
 	listed := map[string]bool{}
+	// notCreated holds the versions this run failed to create
+	notCreated := map[string]bool{}
 	for _, version := range spec.Versions.Items {
 		listed[version.Version] = true
 		item := spec.Key + "@" + version.Version
@@ -352,7 +381,10 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 		case version.Absent():
 			// deleted below
 		case !found:
-			if s.createDeploymentVersion(ctx, reader, spec.Key, version) && !version.Draft {
+			created := s.createDeploymentVersion(ctx, reader, spec.Key, version)
+			if !created {
+				notCreated[version.Version] = true
+			} else if !version.Draft {
 				active = version.Version
 			}
 		default:
@@ -363,7 +395,7 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 	}
 
 	if spec.ActiveVersion != "" {
-		active = s.ensureActiveVersion(ctx, reader, spec, existing, active)
+		active = s.ensureActiveVersion(ctx, reader, spec, existing, active, notCreated)
 	}
 
 	for _, version := range spec.Versions.Items {
@@ -434,8 +466,9 @@ func (s *Syncer) updateDeploymentVersion(ctx context.Context, reader *api.Client
 		// the comparison
 		changes := deploymentVersionDiff(version, moduleSkeleton(version), current)
 		if len(changes) > 0 {
-			s.record(SectionDeploymentManager, item, ActionFailed, "update "+strings.Join(slices.Sorted(maps.Keys(changes)), ", "),
-				fmt.Errorf("version %q is published and can not be changed: add the change as a new version", version.Version))
+			fields := strings.Join(slices.Sorted(maps.Keys(changes)), ", ")
+			s.record(SectionDeploymentManager, item, ActionFailed, "update "+fields,
+				fmt.Errorf("version %q is published and can not be changed (its %s differ from the manifest): add the change as a new version, or add versions to the deployment's recreateOn to recreate the deployment with the changed version", version.Version, fields))
 			return false
 		}
 		s.record(SectionDeploymentManager, item, ActionUnchanged, s.newerReferencesNote(ctx, reader, version, current), nil)
@@ -530,12 +563,18 @@ func (s *Syncer) deleteDeploymentVersion(ctx context.Context, key, version strin
 
 // ensureActiveVersion makes activeVersion the active version of the
 // deployment: a draft is published, a published version is activated (a
-// rollback). It returns the active version afterwards.
-func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, active string) string {
+// rollback). It returns the active version afterwards. notCreated are the
+// versions the run failed to create, which can't be activated.
+func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, active string, notCreated map[string]bool) string {
 	item := spec.Key + "/activeVersion"
 	want := spec.ActiveVersion
 	if want == active {
 		s.record(SectionDeploymentManager, item, ActionUnchanged, want, nil)
+		return active
+	}
+	if notCreated[want] {
+		s.record(SectionDeploymentManager, item, ActionFailed, "activate "+want,
+			fmt.Errorf("version %q could not be created (see %s@%s)", want, spec.Key, want))
 		return active
 	}
 

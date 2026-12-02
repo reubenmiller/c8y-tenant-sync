@@ -210,6 +210,10 @@ type Syncer struct {
 	// multiTarget is set when the run covers tenants other than the current
 	// one, enabling per-tenant labels in the output
 	multiTarget bool
+	// microservicesApplied holds the labels of the targets whose
+	// microservices section already ran before their credentials were
+	// provisioned (see applyMicroservicesFirst)
+	microservicesApplied map[string]bool
 	// appSelfLinks caches application self links by name so create/upload
 	// only happens once when applying to multiple tenants
 	appSelfLinks map[string]string
@@ -459,7 +463,12 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	targets = s.retry.selectTargets(targets)
 	s.attempt.targetsResolved(targets)
 
+	s.microservicesApplied = nil
 	if !s.DryRun && len(targets) > 0 {
+		if err := s.applyMicroservicesFirst(ctx, manifest, targets, only); err != nil {
+			s.WaitForMicroservices(ctx)
+			return err
+		}
 		var creds *TargetCredentials
 		if spec != nil {
 			creds = spec.Credentials
@@ -528,6 +537,10 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 	for _, section := range SectionOrder {
 		if section == SectionTenants || !sectionEnabled(only, section) {
 			// The tenants section runs once before the targets (see Apply)
+			continue
+		}
+		if section == SectionMicroservices && s.activeTarget != nil && s.microservicesApplied[s.activeTarget.Label()] {
+			// It ran before the target's credentials were provisioned
 			continue
 		}
 
@@ -610,6 +623,55 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 		if err != nil {
 			return fmt.Errorf("%s: %w", section, err)
 		}
+	}
+	return nil
+}
+
+// applyMicroservicesFirst runs the microservices section for every target
+// which needs its own credentials, before the credentials are provisioned.
+// The section only uses the base credentials. Some roles the service users
+// need are defined by microservices (e.g. ROLE_DEPLOYMENT_* by
+// deployment-admin-api), and Cumulocity refuses to subscribe the
+// credentials application to a tenant which does not have all its required
+// roles, so the microservices which define them have to be subscribed
+// first. The targets are marked so applyTarget does not run the section
+// again.
+func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest, targets []Target, only []string) error {
+	if len(manifest.Microservices) == 0 {
+		return nil
+	}
+	defer func() { s.activeTarget = nil }()
+	announced := false
+	for i := range targets {
+		target := &targets[i]
+		if target.Current || target.Auth != nil {
+			continue
+		}
+		if !sectionEnabled(s.retry.targetSections(target.Label(), only), SectionMicroservices) {
+			continue
+		}
+		if !announced {
+			fmt.Printf("\n🧩 Subscribing microservices before creating the service users (they may define roles the service users need)\n")
+			announced = true
+		}
+		s.activeTarget = target
+		if s.multiTarget {
+			fmt.Printf("\n🏢 Tenant: %s\n", target.Description())
+		}
+		sectionHooks := manifest.Hooks.Sections[SectionMicroservices]
+		if err := s.runHooks(ctx, "sections."+SectionMicroservices+".pre", sectionHooks.Pre); err != nil {
+			return err
+		}
+		err := s.SyncMicroservices(ctx, manifest.Microservices)
+		s.runHooks(ctx, "sections."+SectionMicroservices+".post", sectionHooks.Post)
+		s.attempt.sectionDone(target, SectionMicroservices, err)
+		if err != nil {
+			return fmt.Errorf("%s: %w", SectionMicroservices, err)
+		}
+		if s.microservicesApplied == nil {
+			s.microservicesApplied = map[string]bool{}
+		}
+		s.microservicesApplied[target.Label()] = true
 	}
 	return nil
 }

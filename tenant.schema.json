@@ -562,6 +562,19 @@
           "type": "array",
           "description": "Previous keys of the deployment. A key can not be changed, so when no deployment has the key but one has a previous key, it is created under the new key with the settings and versions of the old one (settings and versions in the manifest win) and the old one is deleted; when the key exists already, the deployments with a previous key are deleted. Devices which poll the old key have to poll the new one"
         },
+        "recreateOn": {
+          "items": {
+            "type": "string",
+            "enum": [
+              "priorityResolution",
+              "gateController",
+              "gateConfiguration",
+              "versions"
+            ]
+          },
+          "type": "array",
+          "description": "Settings whose change may recreate the deployment under the same key, with its versions copied as they are stored and its active version kept. priorityResolution can never change, so a different value recreates it; a gateController or gateConfiguration change is applied in place when the API accepts it and recreates the deployment when the API refuses it (e.g. while a step is active). versions recreates it when a published version (which can never change) differs from the manifest, and creates the changed versions from the manifest. Recreating resets the rollout progress. Without it such a change fails"
+        },
         "name": {
           "type": "string",
           "description": "Name of the deployment shown in the UI (required unless state is absent)",
@@ -588,7 +601,7 @@
           "type": "integer",
           "maximum": 10000,
           "minimum": 100,
-          "description": "Size of the device priority space (the granularity of the rollout); only set when the deployment is created, since it can never be changed (an existing deployment with another value fails)",
+          "description": "Size of the device priority space (the granularity of the rollout); only set when the deployment is created, since it can never be changed (an existing deployment with another value fails, or is recreated when recreateOn lists priorityResolution)",
           "examples": [
             10000
           ]

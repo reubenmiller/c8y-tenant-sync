@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -400,4 +401,72 @@ func TestAutoCredentialsFallsBackWhenTheAdminLoginFails(t *testing.T) {
 	assert.Contains(t, stdout, "t200: using a service user, the admin credentials of its tenants entry can't be used: the admin credentials (admin) were rejected")
 	assert.Contains(t, stdout, "t300: using a service user")
 	assert.Len(t, f.Requests(http.MethodGet, "/user/currentUser"), 1, "one login attempt for an existing tenant, none without a password")
+}
+
+// TestApplySubscribesMicroservicesBeforeServiceUsers checks that the
+// microservices are subscribed to a target before the credentials
+// application: microservices define roles (e.g. ROLE_DEPLOYMENT_* of
+// deployment-admin-api), and Cumulocity refuses to subscribe an application
+// whose required roles the tenant does not have
+func TestApplySubscribesMicroservicesBeforeServiceUsers(t *testing.T) {
+	noServiceUserRetryDelay(t)
+	f, state := newFakeServiceUsers(t, nil, nil)
+	withTemporaryApplication(t, f, state)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t123"})
+
+	ms := fakeApp{ID: "500", Name: "deployment-admin-api", Type: "MICROSERVICE", Owner: "t123"}
+	f.JSON("GET /application/applicationsByName/"+ms.Name, http.StatusOK, map[string]any{
+		"applications": []map[string]any{ms.json(f.server.URL)},
+		"statistics":   stats(),
+	})
+	f.JSON("GET /application/applications/"+ms.ID, http.StatusOK, ms.json(f.server.URL))
+	// The SDK finds microservices by listing the applications; the
+	// credentials application is created by name, so it needs no lookup
+	f.JSON("GET /application/applications", http.StatusOK, map[string]any{
+		"applications": []map[string]any{ms.json(f.server.URL)},
+		"statistics":   stats(),
+	})
+	f.JSON("GET /tenant/tenants/t200/applications", http.StatusOK, map[string]any{"references": []any{}, "statistics": stats()})
+
+	subscribeCredentials := f.handlers["POST /tenant/tenants/t200/applications"]
+	microserviceSubscribed := false
+	f.Handle("POST /tenant/tenants/t200/applications", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Application struct {
+				Self string `json:"self"`
+			} `json:"application"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if strings.HasSuffix(body.Application.Self, "/"+ms.ID) {
+			microserviceSubscribed = true
+			writeJSON(w, http.StatusCreated, map[string]any{"application": ms.json(f.server.URL)})
+			return
+		}
+		if !microserviceSubscribed {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":   "tenants/Invalid Data",
+				"message": "Handling onSubscribe listener failed MicroserviceUserListener",
+			})
+			return
+		}
+		subscribeCredentials(w, r)
+	})
+
+	s := newFakeSyncer(t, f)
+	manifest := &Manifest{
+		Targets:       &TargetsSpec{Tenants: []string{"t200"}},
+		Microservices: []MicroserviceSpec{{Name: ms.Name}},
+	}
+
+	var err error
+	stdout, _ := captureStdio(t, func() {
+		err = s.Apply(context.Background(), manifest, []string{SectionMicroservices})
+	})
+	require.NoError(t, err, stdout)
+	assert.True(t, microserviceSubscribed)
+	assert.Contains(t, stdout, "Subscribing microservices before creating the service users")
+
+	subscribes := f.Requests(http.MethodPost, "/tenant/tenants/t200/applications")
+	require.Len(t, subscribes, 2, "the microservice once (not again with the service user) and the credentials application")
+	assert.Len(t, f.Requests(http.MethodDelete, "/application/applications/100"), 1, "the temporary application is released")
 }

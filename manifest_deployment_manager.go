@@ -34,6 +34,15 @@ var DeploymentStates = []string{DeploymentStatePresent, DeploymentStateAbsent}
 // DeploymentStatuses are the values of deployments[].status
 var DeploymentStatuses = []string{"ACTIVE", "PAUSED", "STOPPED"}
 
+// DeploymentRecreateSettings are the settings recreateOn accepts
+var DeploymentRecreateSettings = []string{"priorityResolution", "gateController", "gateConfiguration", "versions"}
+
+// recreatesOn reports whether a change of the setting may recreate the
+// deployment
+func (d DeploymentSpec) recreatesOn(setting string) bool {
+	return slices.Contains(d.RecreateOn, setting)
+}
+
 // DeploymentSafetyConditionTypes and DeploymentSafetyConditionActions are
 // the values of deployments[].safetyConditions[].type and .action
 var (
@@ -61,6 +70,10 @@ type DeploymentSpec struct {
 	// deployment is recreated under the new key and the old one deleted
 	RenamedFrom []string `yaml:"renamedFrom" json:"renamedFrom,omitempty" jsonschema:"description=Previous keys of the deployment. A key can not be changed\\, so when no deployment has the key but one has a previous key\\, it is created under the new key with the settings and versions of the old one (settings and versions in the manifest win) and the old one is deleted; when the key exists already\\, the deployments with a previous key are deleted. Devices which poll the old key have to poll the new one,example=linux-fleet-old"`
 
+	// RecreateOn are the settings whose change recreates the deployment
+	// when it can't be applied in place
+	RecreateOn []string `yaml:"recreateOn" json:"recreateOn,omitempty" jsonschema:"description=Settings whose change may recreate the deployment under the same key\\, with its versions copied as they are stored and its active version kept. priorityResolution can never change\\, so a different value recreates it; a gateController or gateConfiguration change is applied in place when the API accepts it and recreates the deployment when the API refuses it (e.g. while a step is active). versions recreates it when a published version (which can never change) differs from the manifest\\, and creates the changed versions from the manifest. Recreating resets the rollout progress. Without it such a change fails,enum=priorityResolution,enum=gateController,enum=gateConfiguration,enum=versions"`
+
 	Name        string `yaml:"name" json:"name,omitempty" jsonschema:"description=Name of the deployment shown in the UI (required unless state is absent),example=Linux fleet"`
 	Description string `yaml:"description" json:"description,omitempty" jsonschema:"description=Description of the deployment (left alone when omitted)"`
 
@@ -71,7 +84,7 @@ type DeploymentSpec struct {
 	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%\\, converted to the number of priorities\\, and a precondition duration may be written as 30s\\, 5m\\, 1h30m or 2d\\, converted to ISO 8601); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
 
 	// PriorityResolution can only be set when the deployment is created
-	PriorityResolution *int `yaml:"priorityResolution" json:"priorityResolution,omitempty" jsonschema:"description=Size of the device priority space (the granularity of the rollout); only set when the deployment is created\\, since it can never be changed (an existing deployment with another value fails),minimum=100,maximum=10000,example=10000"`
+	PriorityResolution *int `yaml:"priorityResolution" json:"priorityResolution,omitempty" jsonschema:"description=Size of the device priority space (the granularity of the rollout); only set when the deployment is created\\, since it can never be changed (an existing deployment with another value fails\\, or is recreated when recreateOn lists priorityResolution),minimum=100,maximum=10000,example=10000"`
 
 	AllowClientSuppliedPriority *bool `yaml:"allowClientSuppliedPriority" json:"allowClientSuppliedPriority,omitempty" jsonschema:"description=Let devices supply their own priority (left alone when omitted)"`
 
@@ -197,6 +210,11 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 		}
 		if strings.TrimSpace(deployment.GateController) == "" {
 			errs = append(errs, label+": gateController is required")
+		}
+		for j, setting := range deployment.RecreateOn {
+			if !slices.Contains(DeploymentRecreateSettings, setting) {
+				errs = append(errs, fmt.Sprintf("%s.recreateOn[%d]: unknown setting %q: supported values are %s", label, j, setting, strings.Join(DeploymentRecreateSettings, ", ")))
+			}
 		}
 		if deployment.Status != "" && !slices.Contains(DeploymentStatuses, deployment.Status) {
 			errs = append(errs, fmt.Sprintf("%s: unknown status %q: supported values are %s", label, deployment.Status, strings.Join(DeploymentStatuses, ", ")))

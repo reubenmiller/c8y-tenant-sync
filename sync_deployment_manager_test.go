@@ -30,6 +30,11 @@ type fakeDeploymentManager struct {
 	writes      []string // "METHOD path" of every write, in order
 	ifMatch     []string
 	unavailable bool
+	// refuseGate refuses gate controller and gate configuration updates,
+	// like the API does while a step is active
+	refuseGate bool
+	// refuseVersion is a version whose creation is refused
+	refuseVersion string
 
 	// The software repository: the versions of each item, and the
 	// configuration items by name (their url)
@@ -154,6 +159,12 @@ func (f *fakeDeploymentManager) serve(w http.ResponseWriter, r *http.Request) {
 		case len(parts) == 1 && r.Method == http.MethodGet:
 			reply(200, d)
 		case len(parts) == 1 && r.Method == http.MethodPut:
+			_, gateConfiguration := body["gateConfiguration"]
+			_, gateController := body["gateController"]
+			if f.refuseGate && (gateConfiguration || gateController) {
+				reply(409, map[string]any{"error": "deployment/conflict", "message": "a step is active"})
+				return
+			}
 			for k, v := range body {
 				d[k] = v
 			}
@@ -172,6 +183,10 @@ func (f *fakeDeploymentManager) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			reply(200, map[string]any{"targetStates": items, "statistics": map[string]any{"currentPage": 1, "pageSize": 200}})
 		case len(parts) == 2 && r.Method == http.MethodPost:
+			if f.refuseVersion != "" && body["version"] == f.refuseVersion {
+				reply(422, map[string]any{"error": "targetState/invalid", "message": "refused"})
+				return
+			}
 			draft, _ := body["draft"].(bool)
 			delete(body, "draft")
 			body["status"] = targetStatePublished
@@ -320,6 +335,7 @@ func TestSyncDeploymentManagerPriorityResolutionIsFixed(t *testing.T) {
 	r := dmResults(s)["fleet"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "can not be changed after the deployment is created")
+	assert.ErrorContains(t, r.Err, "add priorityResolution to recreateOn")
 	assert.Empty(t, f.writes)
 }
 
@@ -499,6 +515,7 @@ func TestValidateDeploymentManager(t *testing.T) {
 		{Key: "a"},
 		{Key: "a", Name: "x", GateController: "stepped"},
 		{Key: "b", Name: "x", GateController: "stepped", Status: "RUNNING", PriorityResolution: &resolution,
+			RecreateOn:       []string{"priorityResolution", "name"},
 			SafetyConditions: []DeploymentSafetyConditionSpec{{Type: "MAX_ERROR_RATE", Value: 10, Action: "HALT"}},
 			Versions: AdditiveList(
 				DeploymentVersionSpec{Version: "latest"},
@@ -517,6 +534,7 @@ func TestValidateDeploymentManager(t *testing.T) {
 		"deployments[1]: gateController is required",
 		`deployments[2]: duplicate deployment key "a"`,
 		`deployments[3]: unknown status "RUNNING"`,
+		`deployments[3].recreateOn[1]: unknown setting "name": supported values are priorityResolution, gateController, gateConfiguration`,
 		"deployments[3].priorityResolution: must be between 100 and 10000",
 		`deployments[3].safetyConditions[0]: unknown action "HALT"`,
 		"deployments[3].safetyConditions[0]: value 10 is out of range",
@@ -806,6 +824,26 @@ func TestSyncDeploymentManagerReferenceNotFound(t *testing.T) {
 	r := dmResults(s)["fleet@1.0"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "software missing (versionSelector latest)")
+	assert.Empty(t, f.writes)
+}
+
+// TestSyncDeploymentManagerActiveVersionNotCreated checks that an
+// activeVersion which failed to be created in the same run is reported as
+// such, instead of with the 404 of looking it up
+func TestSyncDeploymentManagerActiveVersionNotCreated(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{}
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		ActiveVersion: "1.0",
+		Versions:      AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("missing", "latest")}}),
+	}}}}))
+	results := dmResults(s)
+	assert.Equal(t, ActionFailed, results["fleet@1.0"].Action)
+	r := results["fleet/activeVersion"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.EqualError(t, r.Err, `version "1.0" could not be created (see fleet@1.0)`)
 	assert.Empty(t, f.writes)
 }
 

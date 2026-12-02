@@ -29,7 +29,6 @@ type runOptions struct {
 	targets           []string
 	allChildren       bool
 	targetSelector    string
-	includeCurrent    bool
 	ignoreTargets     bool
 	credentialsMode   string
 	secretsFile       string
@@ -80,7 +79,7 @@ current directory.`,
 			example{"run tenant.yaml --only firmware,deviceProfiles", "Apply only the firmware and device profile sections"},
 			example{"run tenant.yaml --force", "Replace existing version binaries and configuration files"},
 			example{"run tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
-			example{"run tenant.yaml --target-selector \"domain=*.example.com\" --include-current", "Apply the manifest to matching tenants and the current tenant"},
+			example{"run tenant.yaml --target-selector \"domain=*.example.com\"", "Apply the manifest to the tenants with a matching domain"},
 			example{"run tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
 			example{"run tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
@@ -116,7 +115,6 @@ current directory.`,
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
 	flags.BoolVar(&opts.allChildren, "all-children", false, "Apply to all child tenants of the current tenant (overrides the manifest targets section)")
 	flags.StringVar(&opts.targetSelector, "target-selector", "", "Apply to tenants matching criteria, e.g. domain=*.example.com,company=ACME (overrides the manifest targets section)")
-	flags.BoolVar(&opts.includeCurrent, "include-current", false, "Also include the current tenant when other target flags are used")
 	flags.BoolVar(&opts.ignoreTargets, "ignore-targets", false, "Ignore the manifest targets section and apply the manifest to the current tenant only (e.g. when running from inside a target tenant)")
 	flags.StringVar(&opts.credentialsMode, "credentials-mode", "", "How credentials for other tenants are obtained: "+CredentialsModeServiceUser+", "+CredentialsModeSessions+", "+CredentialsModeTenantAdmin+" or "+CredentialsModeAuto+" (overrides the manifest)")
 	flags.StringVar(&opts.secretsFile, "secrets-file", "", "File which stores the values of ${generate:NAME} references (default: <manifest>.secrets.yaml)")
@@ -225,7 +223,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 	redactor.Add(secrets.Values()...)
 	redactor.Add(manifestSecretValues(manifest)...)
 
-	targets, err := targetsFromFlags(opts.targets, opts.allChildren, opts.targetSelector, opts.includeCurrent)
+	targets, err := targetsFromFlags(opts.targets, opts.allChildren, opts.targetSelector)
 	if err != nil {
 		return err
 	}
@@ -428,7 +426,7 @@ func manifestSecretValues(manifest *Manifest) []string {
 // credentials, e.g. when it is run from inside one of its target tenants
 func ignoreTargets(manifest *Manifest, fromFlags *TargetsSpec) error {
 	if fromFlags != nil {
-		return fmt.Errorf("--ignore-targets can't be combined with --target, --all-children, --target-selector or --include-current")
+		return fmt.Errorf("--ignore-targets can't be combined with --target, --all-children or --target-selector")
 	}
 	if manifest.Targets.HasRemoteSelection() {
 		fmt.Println("ℹ️  --ignore-targets: the targets section is ignored, applying to the current tenant only")
@@ -439,8 +437,8 @@ func ignoreTargets(manifest *Manifest, fromFlags *TargetsSpec) error {
 
 // targetsFromFlags builds a targets spec from the CLI flags. It returns nil
 // when no target flag was given (the manifest targets section then applies).
-func targetsFromFlags(targets []string, allChildren bool, selector string, includeCurrent bool) (*TargetsSpec, error) {
-	if len(targets) == 0 && !allChildren && selector == "" && !includeCurrent {
+func targetsFromFlags(targets []string, allChildren bool, selector string) (*TargetsSpec, error) {
+	if len(targets) == 0 && !allChildren && selector == "" {
 		return nil, nil
 	}
 
@@ -469,10 +467,6 @@ func targetsFromFlags(targets []string, allChildren bool, selector string, inclu
 			}
 		}
 		spec.Selector = sel
-	}
-	if includeCurrent {
-		include := true
-		spec.Current = &include
 	}
 	return spec, nil
 }

@@ -9,36 +9,36 @@ import (
 
 func TestTargetsFromFlags(t *testing.T) {
 	t.Run("no flags returns nil", func(t *testing.T) {
-		spec, err := targetsFromFlags(nil, false, "", false)
+		spec, err := targetsFromFlags(nil, false, "")
 		require.NoError(t, err)
 		assert.Nil(t, spec)
 	})
 
 	t.Run("targets are split on commas", func(t *testing.T) {
-		spec, err := targetsFromFlags([]string{"t1,t2", " t3 "}, false, "", false)
+		spec, err := targetsFromFlags([]string{"t1,t2", " t3 "}, false, "")
 		require.NoError(t, err)
 		require.NotNil(t, spec)
 		assert.Equal(t, []string{"t1", "t2", "t3"}, spec.Tenants)
 		assert.False(t, spec.IncludesCurrent())
 	})
 
-	t.Run("selector and include-current", func(t *testing.T) {
-		spec, err := targetsFromFlags(nil, true, "domain=*.x.com,company=ACME", true)
+	t.Run("selector and all children", func(t *testing.T) {
+		spec, err := targetsFromFlags(nil, true, "domain=*.x.com,company=ACME")
 		require.NoError(t, err)
 		require.NotNil(t, spec)
 		assert.True(t, spec.AllChildren)
 		require.NotNil(t, spec.Selector)
 		assert.Equal(t, "*.x.com", spec.Selector.Domain)
 		assert.Equal(t, "ACME", spec.Selector.Company)
-		assert.True(t, spec.IncludesCurrent())
+		assert.False(t, spec.IncludesCurrent())
 	})
 
 	t.Run("invalid selector", func(t *testing.T) {
-		_, err := targetsFromFlags(nil, false, "domain", false)
+		_, err := targetsFromFlags(nil, false, "domain")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "expected key=value")
 
-		_, err = targetsFromFlags(nil, false, "owner=x", false)
+		_, err = targetsFromFlags(nil, false, "owner=x")
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `unknown --target-selector key "owner"`)
 	})

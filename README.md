@@ -174,7 +174,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
 | `--all-children` | | Apply to all child tenants of the current tenant (overrides the manifest `targets` section) |
 | `--target-selector` | | Apply to tenants matching criteria, e.g. `domain=*.example.com,company=ACME` (overrides the manifest `targets` section) |
-| `--include-current` | | Also include the current tenant when other target flags are used |
+| `--ignore-targets` | | Ignore the manifest `targets` section and apply the manifest to the current tenant only; can't be combined with the other target flags |
 | `--secrets-file` | `<manifest>.secrets.yaml` | File which stores the values of `${generate:NAME}` references, see [Generated values](#generated-values) |
 | `--secrets-encryption` | `auto` | Encrypt the secrets file with sops: `auto` (when sops and a `.sops.yaml` are found), `sops` (required) or `none` |
 | `--credentials-mode` | | How credentials for other tenants are obtained: `serviceUser`, `sessions`, `tenantAdmin` or `auto` (overrides the manifest) |
@@ -2298,12 +2298,12 @@ targets:
                                        # (defaults to true only when nothing else is selected)
 ```
 
-The selection can be overridden from the command line (any target flag replaces the manifest's selection entirely):
+The selection can be overridden from the command line (any target flag replaces the manifest's selection entirely). To also apply to the current tenant, set `current: true` in the `targets` section:
 
 ```bash
 c8y tenant-sync run tenant.yaml --all-children
 c8y tenant-sync run tenant.yaml --target t12345 --target child.example.com
-c8y tenant-sync run tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
+c8y tenant-sync run tenant.yaml --target-selector "domain=*.iot.example.com"
 ```
 
 The same manifest can also be run from inside one of its target tenants. A `targets` entry which is the tenant of the session (by ID or domain) is applied as the current tenant, with the session's credentials, since a tenant can only look up its child tenants. To apply a manifest to the session's tenant only, whatever its targets section selects, use `--ignore-targets`:

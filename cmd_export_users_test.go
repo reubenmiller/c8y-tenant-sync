@@ -179,7 +179,7 @@ func TestExportCommandUsersOnly(t *testing.T) {
 	t.Setenv("C8Y_TOKEN", "")
 
 	output := filepath.Join(t.TempDir(), "users.yaml")
-	require.NoError(t, runRoot(t, "export", "-o", output, "--only", "users"))
+	require.NoError(t, runRoot(t, "export", "--output-file", output, "--only", "users"))
 	loaded, err := LoadManifest(output)
 	require.NoError(t, err)
 	require.Len(t, loaded.Users, 2)

@@ -155,9 +155,9 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `init [path]` | Create a new manifest (default: `tenant.yaml`) and the `packages` folder next to it, which the manifest syncs software from (skipped while empty). `--full` writes the fully annotated example instead, `--force` overwrites |
 | `validate [path]` | Validate the manifest schema (strict: unknown fields are errors). `--check-sources` also resolves local paths and GitHub releases |
 | `run [path]` | Apply the manifest to the tenant (alias: `apply`) |
-| `schema` | Generate the JSON schema for the manifest (`-o file` to write to a file) |
-| `export` | Create a manifest from the current state of the tenant (`-o file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
-| `bundle [path] -o file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
+| `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file) |
+| `export` | Create a manifest from the current state of the tenant (`--output-file file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
+| `bundle [path] --output-file file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
 
 ### Run flags
 
@@ -349,7 +349,7 @@ tenantOptions:
 `export` reads the tenant of the active session and writes a manifest which describes it, as a starting point for managing an existing tenant, or for copying its settings to other tenants:
 
 ```bash
-c8y tenant-sync export -o tenant.yaml
+c8y tenant-sync export --output-file tenant.yaml
 c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 ```
 
@@ -388,8 +388,8 @@ Review the manifest before applying it to other tenants: tenant options can cont
 The `users` section contains personal data (user names and email addresses), so it is only exported when it is named in `--only`:
 
 ```bash
-c8y tenant-sync export --only users -o users.yaml
-c8y tenant-sync export --only deviceGroups,inventoryRoles,users -o access.yaml
+c8y tenant-sync export --only users --output-file users.yaml
+c8y tenant-sync export --only deviceGroups,inventoryRoles,users --output-file access.yaml
 ```
 
 Each user is exported with:
@@ -444,7 +444,7 @@ A JSON schema for the manifest is published at [tenant.schema.json](tenant.schem
 Manifests created with `c8y tenant-sync init` include this line already. To use a local copy instead (e.g. offline or pinned to your binary's version):
 
 ```bash
-c8y tenant-sync schema -o tenant.schema.json
+c8y tenant-sync schema --output-file tenant.schema.json
 ```
 
 ```yaml
@@ -569,7 +569,7 @@ A bundle is an archive (`.tar.gz`, `.tgz` or `.zip`) with a manifest and the fil
 Create a bundle with the `bundle` command:
 
 ```bash
-c8y tenant-sync bundle blueprint.yaml -o blueprint.tar.gz --add scripts
+c8y tenant-sync bundle blueprint.yaml --output-file blueprint.tar.gz --add scripts
 ```
 
 It adds the manifest, the local manifests it includes, and the files of its local sources (`source.path`), and prints the archive's SHA-256 checksum. Includes from URLs and GitHub releases stay remote. The files used by hooks and commands aren't known to the manifest, so add them with `--add` (a file or a directory, repeatable). All files must be in the manifest's directory or below it, and the default secrets file is never added. The archive is reproducible: the same files give the same checksum. A `.tenant-sync-bundle.yaml` file in the archive names the entry manifest.
@@ -578,7 +578,7 @@ To publish a bundle with each release, build it in the release workflow and uplo
 
 ```yaml
 # .github/workflows/release.yaml (on: release: types: [published])
-- run: c8y tenant-sync bundle blueprint.yaml -o blueprint-${{ github.ref_name }}.tar.gz --add scripts
+- run: c8y tenant-sync bundle blueprint.yaml --output-file blueprint-${{ github.ref_name }}.tar.gz --add scripts
 - run: gh release upload "${{ github.ref_name }}" blueprint-${{ github.ref_name }}.tar.gz
   env:
     GH_TOKEN: ${{ github.token }}
@@ -2495,7 +2495,7 @@ go test ./...
 c8y extensions validate . --strict
 
 # Regenerate the manifest schema after changing the Go types
-go run . schema -o tenant.schema.json
+go run . schema --output-file tenant.schema.json
 ```
 
 ### Releasing

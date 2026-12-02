@@ -565,7 +565,7 @@
         },
         "gateConfiguration": {
           "type": "object",
-          "description": "Configuration of the gate controller (for the stepped controller: steps with id, threshold and preconditions); only written when the deployment's configuration does not contain these values, which can reset the gate progress; left alone when omitted"
+          "description": "Configuration of the gate controller (for the stepped controller: steps with id, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%, converted to the number of priorities when it is written); only written when the deployment's configuration does not contain these values, which can reset the gate progress; left alone when omitted"
         },
         "priorityResolution": {
           "type": "integer",

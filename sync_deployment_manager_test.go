@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -577,4 +578,100 @@ func TestDryRunReadsTenantForDeploymentManager(t *testing.T) {
 	assert.True(t, dryRunReadsTenant(manifest, nil))
 	assert.True(t, dryRunReadsTenant(manifest, []string{SectionDeploymentManager}))
 	assert.False(t, dryRunReadsTenant(manifest, []string{SectionDeviceGroups}))
+}
+
+func percentSteps(thresholds ...any) map[string]any {
+	steps := make([]any, len(thresholds))
+	for i, threshold := range thresholds {
+		steps[i] = map[string]any{"id": "step-" + strconv.Itoa(i), "threshold": threshold}
+	}
+	return map[string]any{"steps": steps}
+}
+
+func TestGateConfigurationPercentages(t *testing.T) {
+	spec := DeploymentSpec{GateController: "stepped", GateConfiguration: percentSteps("30%", "12.5%", "33.3%", 42, " 100 % ")}
+	got := spec.gateConfigurationFor(1000)
+	assert.Equal(t, percentSteps(int64(300), int64(125), int64(333), 42, int64(1000)), got)
+	// The manifest keeps its percentages
+	assert.Equal(t, "30%", spec.GateConfiguration["steps"].([]any)[0].(map[string]any)["threshold"])
+
+	assert.Equal(t, int64(10000), spec.gateConfigurationFor(10000)["steps"].([]any)[4].(map[string]any)["threshold"])
+
+	// Other gate controllers get their configuration as it is
+	other := DeploymentSpec{GateController: "custom", GateConfiguration: percentSteps("30%")}
+	assert.Equal(t, percentSteps("30%"), other.gateConfigurationFor(1000))
+}
+
+func TestSyncDeploymentManagerPercentageThresholds(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	resolution := 1000
+	spec := DeploymentSpec{
+		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
+		GateConfiguration: percentSteps("30%", "100%"),
+	}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Equal(t, percentSteps(float64(300), float64(1000)), f.deployments["fleet"]["gateConfiguration"])
+
+	// Unchanged on the next run, also without priorityResolution in the
+	// manifest: the existing deployment's resolution is used
+	s.Results = nil
+	f.writes = nil
+	spec.PriorityResolution = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Empty(t, f.writes)
+	assert.Equal(t, ActionUnchanged, dmResults(s)["fleet"].Action)
+
+	// A changed percentage is written as the number of priorities
+	s.Results = nil
+	spec.GateConfiguration = percentSteps("50%", "100%")
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	assert.Equal(t, "updated gateConfiguration", dmResults(s)["fleet"].Detail)
+	assert.Equal(t, percentSteps(float64(500), float64(1000)), f.deployments["fleet"]["gateConfiguration"])
+
+	// A new deployment without priorityResolution gets the API default
+	s.Results = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "default", Name: "Default", GateController: "stepped", GateConfiguration: percentSteps("5%"),
+	}}}))
+	assert.Equal(t, percentSteps(float64(500)), f.deployments["default"]["gateConfiguration"])
+}
+
+func TestValidateGateThresholdPercentages(t *testing.T) {
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "ok", Name: "x", GateController: "stepped", GateConfiguration: percentSteps("0%", "30%", 600, "100%")},
+		{Key: "range", Name: "x", GateController: "stepped", GateConfiguration: percentSteps("120%", "-1%", "abc", "30")},
+		{Key: "other", Name: "x", GateController: "custom", GateConfiguration: percentSteps("30%", 300)},
+	}})
+	joined := strings.Join(errs, "\n")
+	assert.NotContains(t, joined, "deployments[0]")
+	for _, want := range []string{
+		`deployments[1].gateConfiguration.steps[0].threshold: "120%" must be a percentage from 0% to 100%`,
+		`deployments[1].gateConfiguration.steps[1].threshold: "-1%" must be a percentage from 0% to 100%`,
+		`deployments[1].gateConfiguration.steps[2].threshold: "abc" must be a number or a percentage such as 30%`,
+		`deployments[1].gateConfiguration.steps[3].threshold: "30" must be a number or a percentage such as 30%`,
+		`deployments[2].gateConfiguration.steps[0].threshold: a percentage threshold (30%) needs gateController stepped`,
+	} {
+		assert.Contains(t, joined, want)
+	}
+	assert.NotContains(t, joined, "deployments[2].gateConfiguration.steps[1]")
+}
+
+func TestGateThresholdPercentageYAML(t *testing.T) {
+	var m Manifest
+	require.NoError(t, yaml.Unmarshal([]byte(`
+deploymentManager:
+  deployments:
+    - key: fleet
+      name: Fleet
+      gateController: stepped
+      priorityResolution: 1000
+      gateConfiguration:
+        steps:
+          - {id: canary, threshold: 30%}
+          - {id: all, threshold: 100%}
+`), &m))
+	assert.Empty(t, validateDeploymentManager(m.DeploymentManager))
+	d := m.DeploymentManager.Deployments[0]
+	assert.Equal(t, percentSteps(int64(300), int64(1000))["steps"].([]any)[0].(map[string]any)["threshold"],
+		d.gateConfigurationFor(d.creationResolution())["steps"].([]any)[0].(map[string]any)["threshold"])
 }

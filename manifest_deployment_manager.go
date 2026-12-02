@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -60,7 +63,7 @@ type DeploymentSpec struct {
 
 	// GateConfiguration is owned by the gate controller, which also writes
 	// its progress into it
-	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
+	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions; with gateController stepped a threshold may be a percentage of priorityResolution such as 30%\\, converted to the number of priorities when it is written); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
 
 	// PriorityResolution can only be set when the deployment is created
 	PriorityResolution *int `yaml:"priorityResolution" json:"priorityResolution,omitempty" jsonschema:"description=Size of the device priority space (the granularity of the rollout); only set when the deployment is created\\, since it can never be changed (an existing deployment with another value fails),minimum=100,maximum=10000,example=10000"`
@@ -185,6 +188,7 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 		if deployment.GateConfiguration != nil && len(deployment.GateConfiguration) == 0 {
 			errs = append(errs, label+".gateConfiguration: must not be empty (omit it to leave the configuration alone)")
 		}
+		errs = append(errs, validateGateThresholds(label+".gateConfiguration", deployment)...)
 		for j, condition := range deployment.SafetyConditions {
 			conditionLabel := fmt.Sprintf("%s.safetyConditions[%d]", label, j)
 			if !slices.Contains(DeploymentSafetyConditionTypes, condition.Type) {
@@ -237,4 +241,99 @@ func (spec *DeploymentManagerSpec) count() int {
 		return 0
 	}
 	return len(spec.Deployments)
+}
+
+// steppedGateController is the gate controller whose step thresholds may be
+// given as percentages
+const steppedGateController = "stepped"
+
+// validateGateThresholds checks the step thresholds of the gate
+// configuration: a string threshold must be a percentage from 0% to 100%,
+// and percentages are only accepted for the stepped gate controller (the
+// configuration of other controllers is passed through as it is)
+func validateGateThresholds(label string, deployment DeploymentSpec) []string {
+	var errs []string
+	steps, _ := deployment.GateConfiguration["steps"].([]any)
+	for i, step := range steps {
+		fields, ok := step.(map[string]any)
+		if !ok {
+			continue
+		}
+		value, ok := fields["threshold"].(string)
+		if !ok {
+			continue
+		}
+		stepLabel := fmt.Sprintf("%s.steps[%d].threshold", label, i)
+		if _, err := parsePercentage(value); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", stepLabel, err))
+			continue
+		}
+		if deployment.GateController != steppedGateController {
+			errs = append(errs, fmt.Sprintf("%s: a percentage threshold (%s) needs gateController %s; give the number of priorities for other gate controllers", stepLabel, value, steppedGateController))
+		}
+	}
+	return errs
+}
+
+// parsePercentage parses a threshold percentage such as "30%" or "12.5%"
+func parsePercentage(value string) (float64, error) {
+	number, ok := strings.CutSuffix(strings.TrimSpace(value), "%")
+	if !ok {
+		return 0, fmt.Errorf("%q must be a number or a percentage such as 30%%", value)
+	}
+	percent, err := strconv.ParseFloat(strings.TrimSpace(number), 64)
+	if err != nil || math.IsNaN(percent) || percent < 0 || percent > 100 {
+		return 0, fmt.Errorf("%q must be a percentage from 0%% to 100%%", value)
+	}
+	return percent, nil
+}
+
+// defaultPriorityResolution is the priorityResolution the API gives a new
+// deployment when none is set
+const defaultPriorityResolution = 10000
+
+// gateConfigurationFor returns the gate configuration to write for a
+// deployment with the priority resolution: for the stepped gate controller,
+// percentage thresholds are converted to the number of priorities (rounded
+// to the nearest, so 100% is the whole resolution). Other values are left as
+// they are; the manifest is not changed.
+func (d DeploymentSpec) gateConfigurationFor(resolution int64) map[string]any {
+	if d.GateConfiguration == nil || d.GateController != steppedGateController {
+		return d.GateConfiguration
+	}
+	steps, ok := d.GateConfiguration["steps"].([]any)
+	if !ok {
+		return d.GateConfiguration
+	}
+	config := maps.Clone(d.GateConfiguration)
+	converted := make([]any, len(steps))
+	for i, step := range steps {
+		converted[i] = step
+		fields, ok := step.(map[string]any)
+		if !ok {
+			continue
+		}
+		value, ok := fields["threshold"].(string)
+		if !ok {
+			continue
+		}
+		percent, err := parsePercentage(value)
+		if err != nil {
+			continue // reported by validate
+		}
+		fields = maps.Clone(fields)
+		fields["threshold"] = int64(math.Round(percent / 100 * float64(resolution)))
+		converted[i] = fields
+	}
+	config["steps"] = converted
+	return config
+}
+
+// creationResolution is the priorityResolution of a deployment which is
+// created from the manifest
+func (d DeploymentSpec) creationResolution() int64 {
+	if d.PriorityResolution != nil {
+		return int64(*d.PriorityResolution)
+	}
+	return defaultPriorityResolution
 }

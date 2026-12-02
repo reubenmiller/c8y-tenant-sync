@@ -189,7 +189,7 @@ func deploymentCreateBody(spec DeploymentSpec) map[string]any {
 		body["allowClientSuppliedPriority"] = *spec.AllowClientSuppliedPriority
 	}
 	if spec.GateConfiguration != nil {
-		body["gateConfiguration"] = spec.GateConfiguration
+		body["gateConfiguration"] = spec.gateConfigurationFor(spec.creationResolution())
 	}
 	if spec.SafetyConditions != nil {
 		body["safetyConditions"] = safetyConditionsBody(spec.SafetyConditions)
@@ -273,9 +273,12 @@ func deploymentDiff(spec DeploymentSpec, current jsonmodels.Deployment) map[stri
 		changes["statusReason"] = *spec.StatusReason
 	}
 	if spec.GateConfiguration != nil {
+		// Percentages are converted with the deployment's resolution,
+		// which never changes after it is created
+		desired := spec.gateConfigurationFor(current.PriorityResolution())
 		stored := current.Get("gateConfiguration")
-		if !stored.Exists() || !jsonSubset(spec.GateConfiguration, stored.Raw) {
-			changes["gateConfiguration"] = spec.GateConfiguration
+		if !stored.Exists() || !jsonSubset(desired, stored.Raw) {
+			changes["gateConfiguration"] = desired
 		}
 	}
 	if spec.SafetyConditions != nil {

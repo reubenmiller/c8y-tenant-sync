@@ -2414,10 +2414,10 @@ deploymentManager:
       gateConfiguration:
         steps:
           - id: canary
-            threshold: 100          # 1% of the devices
+            threshold: 1%           # of priorityResolution: 100 here
             preconditions: [{type: minTimeInStep, value: PT1H}]
           - id: everyone
-            threshold: 10000
+            threshold: 100%         # or the number of priorities: 10000
       safetyConditions:
         - {type: MAX_ERROR_RATE, value: 0.05, action: PAUSE}
       activeVersion: 1.1.0          # publish this draft, or roll back to it
@@ -2440,6 +2440,7 @@ deploymentManager:
 
 - **Settings** (`name`, `description`, `gateController`, `allowClientSuppliedPriority`, `status`, `statusReason`, `safetyConditions`) are only updated when they are set and differ. `status` is left alone when omitted, so a rollout which the emergency stop service paused stays paused.
 - **`priorityResolution`** can never change after the deployment is created. An existing deployment with another value fails instead of being changed.
+- **Step thresholds** of the `stepped` gate controller can be percentages of `priorityResolution` (`30%`, `12.5%`). They are converted to the number of priorities, rounded to the nearest, with the resolution of the manifest, the existing deployment's (it never changes), or the API default of 10000 for a new deployment. `100%` is always the whole resolution. A plain number is the number of priorities. Other gate controllers get their configuration as it is written.
 - **`gateConfiguration`** belongs to the gate controller, which writes its progress into it (opened steps, approvals). It counts as unchanged while the stored configuration contains the declared values, so the progress is kept. When it differs, the declared configuration replaces the stored one, which can reset the progress. The write is conditional on the revision that was read, so a gate controller writing at the same moment is not overwritten.
 - **Versions** are created in the order listed. A version is published by default and becomes the active version, so the last published version in the list is rolled out. `draft: true` creates a draft, which can still change and is updated when its modules or description differ. A published version is immutable: changing it fails with a hint to add the change as a new version. Modules count as unchanged while the stored modules contain the declared values.
 - **`activeVersion`** is applied once the versions are created and updated, and before any version is deleted: a draft is published, and a published version is activated again (a rollback). So a run can roll back and delete the version it rolled back from. Publishing and activating reset the rollout clock.

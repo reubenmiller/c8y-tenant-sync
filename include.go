@@ -643,7 +643,8 @@ func (m *Manifest) rebase(dir, rootDir string) {
 //     software, firmware, configuration, SmartREST templates) are all kept
 //     and applied in order
 //   - targets, certificateAuthority and loginOptions from over replace
-//     those of base
+//     those of base, and a named source of over replaces the source of base
+//     with the same name
 //   - alarmMapping: the mappings are merged by type, and the mode of over
 //     replaces the mode of base when over sets one
 //   - hooks pre/post lists are concatenated, section hooks per section
@@ -663,6 +664,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 		out.LoginOptions = over.LoginOptions
 	}
 
+	out.Sources = mergeNamedSources(base.Sources, over.Sources)
 	out.Tenants = mergeByKey(base.Tenants, over.Tenants, func(t ChildTenantSpec) string { return strings.ToLower(t.Domain) })
 	out.TenantOptions = mergeByKey(base.TenantOptions, over.TenantOptions, func(o TenantOptionSpec) string {
 		if o.Category == "" || o.Key == "" {

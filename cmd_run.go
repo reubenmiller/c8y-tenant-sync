@@ -280,7 +280,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 	syncer := &Syncer{
 		Client:       client,
 		DryRunReader: dryRunReader,
-		Resolver:     NewSourceResolver(manifestBaseDir(manifestPath), workDir, dryRun),
+		Resolver:     NewSourceResolver(manifestBaseDir(manifestPath), workDir, dryRun).withSources(manifest.Sources),
 		DryRun:       dryRun,
 		Force:        opts.force,
 		Concurrency:  opts.concurrency,
@@ -362,6 +362,11 @@ func manifestSecretValues(manifest *Manifest) []string {
 		values = append(values, tenant.AdminPass)
 	}
 	values = append(values, ssoSecretForms(manifest.ssoLogin())...)
+	for _, source := range manifest.Sources {
+		if source.HTTP != nil {
+			values = append(values, source.HTTP.Password)
+		}
+	}
 	for _, source := range manifest.allSources() {
 		if source.GitHub != nil {
 			values = append(values, source.GitHub.Token)

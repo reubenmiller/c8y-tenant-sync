@@ -106,7 +106,8 @@ func (m *Manifest) ssoLogin() *SSOLoginSpec {
 }
 
 // ResolveSecretRefs replaces the env and generate references (valueFrom,
-// passwordFrom, adminPasswordFrom, tokenFrom, clientSecretFrom) with their values. It returns
+// passwordFrom (of users and named sources), adminPasswordFrom, tokenFrom,
+// clientSecretFrom) with their values. It returns
 // the resolved values, so they can be masked in the output. The application
 // and device references of valueFrom are resolved when the tenant options are
 // applied.
@@ -156,6 +157,16 @@ func (m *Manifest) ResolveSecretRefs(secrets *SecretStore) ([]string, error) {
 			sso.ClientSecret = value
 			sso.ClientSecretFrom = nil
 			values = append(values, ssoSecretForms(sso)...)
+		}
+	}
+	for _, name := range sortedSourceNames(m.Sources) {
+		server := m.Sources[name].HTTP
+		if server == nil || server.PasswordFrom == nil {
+			continue
+		}
+		if value, ok := resolve("sources."+name+".http.passwordFrom", *server.PasswordFrom); ok {
+			server.Password = value
+			server.PasswordFrom = nil
 		}
 	}
 	for _, source := range m.allSources() {

@@ -63,6 +63,9 @@ type SourceResolver struct {
 
 	// GitHubAPI overrides the GitHub API base URL (tests)
 	GitHubAPI string
+
+	// Sources are the named sources which http sources refer to
+	Sources map[string]NamedSourceSpec
 }
 
 func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolver {
@@ -86,6 +89,8 @@ func (r *SourceResolver) Resolve(source Source) ([]ResolvedFile, error) {
 		}}, nil
 	case source.GitHub != nil:
 		return r.resolveGitHub(source.GitHub)
+	case source.HTTP != nil:
+		return r.resolveHTTP(source.HTTP)
 	case source.Cloudsmith != nil:
 		return r.resolveCloudsmith(source.Cloudsmith)
 	default:

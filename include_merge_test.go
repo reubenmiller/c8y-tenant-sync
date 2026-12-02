@@ -36,6 +36,9 @@ func TestMergeManifestsKeepsEverySection(t *testing.T) {
 					value.Set(reflect.MakeSlice(field.Type, 1, 1))
 				case reflect.Pointer:
 					value.Set(reflect.New(field.Type.Elem()))
+				case reflect.Map:
+					value.Set(reflect.MakeMap(field.Type))
+					value.SetMapIndex(reflect.ValueOf("key"), reflect.New(field.Type.Elem()).Elem())
 				case reflect.Struct:
 					// A ManagedList: its items
 					items := value.FieldByName("Items")
@@ -47,7 +50,7 @@ func TestMergeManifestsKeepsEverySection(t *testing.T) {
 
 				merged := reflect.ValueOf(mergeManifests(base, over)).Elem().Field(i)
 				switch field.Type.Kind() {
-				case reflect.Slice:
+				case reflect.Slice, reflect.Map:
 					assert.Equal(t, 1, merged.Len(), "%s is dropped by mergeManifests (from the later file: %v)", field.Name, fromOver)
 				case reflect.Struct:
 					assert.Equal(t, 1, merged.FieldByName("Items").Len(), "%s is dropped by mergeManifests (from the later file: %v)", field.Name, fromOver)

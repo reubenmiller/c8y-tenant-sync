@@ -119,7 +119,7 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 	}
 
 	fmt.Println("\nChecking sources...")
-	resolver := NewSourceResolver(manifestBaseDir(manifestPath), "", true)
+	resolver := NewSourceResolver(manifestBaseDir(manifestPath), "", true).withSources(manifest.Sources)
 
 	failures := 0
 	check := func(section string, index int, source Source) {
@@ -183,7 +183,7 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 			return err
 		}
 		defer os.RemoveAll(workDir)
-		downloader := NewSourceResolver(manifestBaseDir(manifestPath), workDir, false)
+		downloader := NewSourceResolver(manifestBaseDir(manifestPath), workDir, false).withSources(manifest.Sources)
 		for i, spec := range manifest.Extensions {
 			label := fmt.Sprintf("%s[%d]", SectionExtensions, i)
 			info, err := checkExtensionArchive(downloader, spec)

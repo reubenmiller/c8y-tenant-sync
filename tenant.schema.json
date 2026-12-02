@@ -931,6 +931,59 @@
         "name"
       ]
     },
+    "HTTPServerSpec": {
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "description": "The http(s) URL which the source.http.path of the entries is relative to",
+          "examples": [
+            "https://artifacts.example.com/c8y/"
+          ]
+        },
+        "username": {
+          "type": "string",
+          "description": "Username for basic authentication (supports ${VAR} expansion)"
+        },
+        "password": {
+          "type": "string",
+          "description": "Password for basic authentication (supports ${VAR} expansion); mutually exclusive with passwordFrom"
+        },
+        "passwordFrom": {
+          "$ref": "#/$defs/SecretRef",
+          "description": "Take the password for basic authentication from an environment variable (env) or a generated value (generate); mutually exclusive with password"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "baseUrl"
+      ]
+    },
+    "HTTPSource": {
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "Name of a source declared under sources whose base URL and credentials are used; requires path"
+        },
+        "path": {
+          "type": "string",
+          "description": "Path of the file relative to the baseUrl of the named source",
+          "examples": [
+            "my-service/1.4.0/my-service-1.4.0.zip"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "description": "Full http(s) URL of the file (no credentials are sent); mutually exclusive with from"
+        },
+        "version": {
+          "type": "string",
+          "description": "Version of the file when its filename has none (the version in the filename takes precedence)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "HookSpec": {
       "properties": {
         "name": {
@@ -1381,6 +1434,19 @@
       "type": "object",
       "required": [
         "name"
+      ]
+    },
+    "NamedSourceSpec": {
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/HTTPServerSpec",
+          "description": "A file server (e.g. Artifactory or Nexus or a staging server) which entries download from with source.http.from"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "http"
       ]
     },
     "OAISecureLoginSpec": {
@@ -2185,6 +2251,11 @@
               },
               {
                 "required": [
+                  "http"
+                ]
+              },
+              {
+                "required": [
                   "cloudsmith"
                 ]
               }
@@ -2209,6 +2280,11 @@
               },
               {
                 "required": [
+                  "http"
+                ]
+              },
+              {
+                "required": [
                   "cloudsmith"
                 ]
               }
@@ -2229,6 +2305,11 @@
               {
                 "required": [
                   "url"
+                ]
+              },
+              {
+                "required": [
+                  "http"
                 ]
               },
               {
@@ -2259,6 +2340,40 @@
                 "required": [
                   "github"
                 ]
+              },
+              {
+                "required": [
+                  "cloudsmith"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "http"
+          ]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "path"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              },
+              {
+                "required": [
+                  "github"
+                ]
+              },
+              {
+                "required": [
+                  "http"
+                ]
               }
             ]
           },
@@ -2286,6 +2401,10 @@
         "github": {
           "$ref": "#/$defs/GitHubSource",
           "description": "Pull release assets from a GitHub repository"
+        },
+        "http": {
+          "$ref": "#/$defs/HTTPSource",
+          "description": "Download a single file from an http(s) server: a path on a named source (from) whose credentials are sent or a full url without credentials. The version comes from the filename or the version field"
         },
         "cloudsmith": {
           "$ref": "#/$defs/CloudsmithSource",
@@ -2923,6 +3042,13 @@
     "hooks": {
       "$ref": "#/$defs/HooksSpec",
       "description": "Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"
+    },
+    "sources": {
+      "additionalProperties": {
+        "$ref": "#/$defs/NamedSourceSpec"
+      },
+      "type": "object",
+      "description": "Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"
     },
     "sops": {
       "type": "object",

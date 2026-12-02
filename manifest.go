@@ -463,6 +463,10 @@ type MicroserviceSpec struct {
 	// source. The binary is also uploaded again at the same version when the
 	// stored manifest differs from the shipped manifest plus the overrides.
 	Manifest *MicroserviceManifestSpec `yaml:"manifest" json:"manifest,omitempty" jsonschema:"description=Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides, so removing an override reverts it; an empty object reverts every override"`
+
+	// KeepBinaries limits the number of binaries (versions) kept by a
+	// microservice with a source
+	KeepBinaries int `yaml:"keepBinaries" json:"keepBinaries,omitempty" jsonschema:"description=With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run\\, but the active binary is always kept. 0 or omitted keeps all binaries,minimum=0,example=3"`
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -1861,6 +1865,9 @@ func (m *Manifest) validateMerged() error {
 		if ms.Manifest != nil && ms.Source == nil {
 			errs = append(errs, fmt.Sprintf("microservices %q: manifest overrides require a source (they are applied to the uploaded zip)", ms.Name))
 		}
+		if ms.KeepBinaries > 0 && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: keepBinaries requires a source", ms.Name))
+		}
 	}
 	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
@@ -1973,6 +1980,9 @@ func (m *Manifest) Validate() error {
 			for _, err := range ms.Manifest.Validate() {
 				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
 			}
+		}
+		if ms.KeepBinaries < 0 {
+			errs = append(errs, fmt.Sprintf("microservices[%d]: keepBinaries must not be negative", i))
 		}
 	}
 	extensionNames := map[string]bool{}

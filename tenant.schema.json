@@ -1403,6 +1403,68 @@
         }
       ]
     },
+    "ManifestResources": {
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/Quantity"
+        },
+        "memory": {
+          "$ref": "#/$defs/Quantity"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "MicroserviceManifestSpec": {
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Description of the microservice"
+        },
+        "resources": {
+          "$ref": "#/$defs/ManifestResources",
+          "description": "Resource limits; each value set replaces the one of the shipped manifest"
+        },
+        "requestedResources": {
+          "$ref": "#/$defs/ManifestResources",
+          "description": "Requested resources; each value set replaces the one of the shipped manifest. A request may not be above its limit"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Number of instances"
+        },
+        "scale": {
+          "type": "string",
+          "enum": [
+            "NONE",
+            "AUTO"
+          ],
+          "description": "Scaling policy"
+        },
+        "appendRequiredRoles": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "ROLE_SMS_ADMIN"
+            ]
+          },
+          "type": "array",
+          "description": "Roles added to the requiredRoles of the shipped manifest (roles are only added"
+        },
+        "livenessProbe": {
+          "$ref": "#/$defs/ProbeTimings",
+          "description": "Timings merged into the livenessProbe of the shipped manifest; its check (httpGet"
+        },
+        "readinessProbe": {
+          "$ref": "#/$defs/ProbeTimings",
+          "description": "Timings merged into the readinessProbe of the shipped manifest; its check (httpGet"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "MicroserviceSpec": {
       "properties": {
         "name": {
@@ -1428,6 +1490,10 @@
         "source": {
           "$ref": "#/$defs/Source",
           "description": "Where the microservice binary (zip) comes from; must resolve to a single file. The microservice is created if missing"
+        },
+        "manifest": {
+          "$ref": "#/$defs/MicroserviceManifestSpec",
+          "description": "Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides"
         }
       },
       "additionalProperties": false,
@@ -1482,6 +1548,38 @@
         "userAgentValidationRequired": {
           "type": "boolean",
           "description": "Check the user agent during the session"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "ProbeTimings": {
+      "properties": {
+        "initialDelaySeconds": {
+          "type": "integer",
+          "maximum": 2147483647,
+          "minimum": 0
+        },
+        "periodSeconds": {
+          "type": "integer",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "failureThreshold": {
+          "type": "integer",
+          "maximum": 2147483647,
+          "minimum": 1
+        },
+        "successThreshold": {
+          "type": "integer",
+          "maximum": 2147483647,
+          "minimum": 1,
+          "description": "Readiness probe only (Kubernetes requires 1 for a liveness probe)"
         }
       },
       "additionalProperties": false,
@@ -1598,6 +1696,19 @@
       "required": [
         "name"
       ]
+    },
+    "Quantity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]{1,2}|[KMGTPE]i|[mkMGTPE])?$"
+        },
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      ],
+      "description": "Kubernetes quantity above zero, such as 500m, 2 or 4Gi"
     },
     "RetentionRuleSpec": {
       "properties": {

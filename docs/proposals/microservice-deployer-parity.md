@@ -1,6 +1,6 @@
 # Proposal: features to replace the microservice-deployer
 
-Status: draft, decisions recorded 2026-12-02 (5 still open)
+Status: mostly implemented (2026-12-02). Every `now` item is merged or in review. Still open: 5 (pinning tags), the listing question of 3, and 10 (`future`).
 
 ## Summary
 
@@ -12,23 +12,23 @@ This proposal lists what tenant-sync is missing to replace MSD, so each item can
 
 ## Decisions
 
-Each item is decided as `now`, `future` or `not now`. The notes link to the sections which answer the questions raised.
+Each item is decided as `now`, `future` or `not now`. The notes link to the sections which answer the questions raised. Status links to the pull request which implemented it.
 
-| # | Feature | Effort | Decision | Notes |
-|---|---------|--------|----------|-------|
-| 1 | Manifest overrides | Large | now |  |
-| 2 | Several variants of one microservice | Small (after 1) | now |  |
-| 3 | HTTP sources with credentials | Medium | now |  |
-| 4 | Rolling tags and tag realignment | Medium | now |  |
-| 5 | Pinning extension tags to a version | Small (after 4) | open | Needs more context with examples: see [when this happens](#when-this-happens) |
-| 6 | Extension availability | Small | now |  |
-| 7 | Waiting until a microservice is ready | Medium | now | Blocking or concurrent waiting, and an optional rollback: see [7](#7-waiting-until-a-microservice-is-ready) |
-| 8 | Configurable retries and timeouts | Medium | now | Request retries plus a retry of the failed items of a run: see [8](#8-configurable-retries-and-timeouts) |
-| 9 | Renaming applications and changing keys | Medium | now |  |
-| 10 | Container image and Helm chart | Medium | future |  |
-| 11 | keepBinaries for microservices | Small | now | Also keeps the binary a rollback (7) goes back to |
-| 12 | Exit codes per failure category | Small | now | Documentation only |
-| 13 | Importing a deployer configuration | Small | now |  |
+| # | Feature | Effort | Decision | Status | Notes |
+|---|---------|--------|----------|--------|-------|
+| 1 | Manifest overrides | Large | now | done ([#34](https://github.com/reubenmiller/c8y-tenant-sync/pull/34)) |  |
+| 2 | Several variants of one microservice | Small (after 1) | now | done ([#37](https://github.com/reubenmiller/c8y-tenant-sync/pull/37)) |  |
+| 3 | HTTP sources with credentials | Medium | now | done ([#33](https://github.com/reubenmiller/c8y-tenant-sync/pull/33)) |  |
+| 4 | Rolling tags and tag realignment | Medium | now | done ([#38](https://github.com/reubenmiller/c8y-tenant-sync/pull/38)) |  |
+| 5 | Pinning extension tags to a version | Small (after 4) | open | open | Needs more context with examples: see [when this happens](#when-this-happens) |
+| 6 | Extension availability | Small | now | done ([#35](https://github.com/reubenmiller/c8y-tenant-sync/pull/35)) |  |
+| 7 | Waiting until a microservice is ready | Medium | now | done ([#45](https://github.com/reubenmiller/c8y-tenant-sync/pull/45)) | Blocking or concurrent waiting, and an optional rollback: see [7](#7-waiting-until-a-microservice-is-ready) |
+| 8 | Configurable retries and timeouts | Medium | now | done: request retries ([#43](https://github.com/reubenmiller/c8y-tenant-sync/pull/43)); `--retry-failed` in review ([#49](https://github.com/reubenmiller/c8y-tenant-sync/pull/49)) | Request retries plus a retry of the failed items of a run: see [8](#8-configurable-retries-and-timeouts) |
+| 9 | Renaming applications and changing keys | Medium | now | done ([#47](https://github.com/reubenmiller/c8y-tenant-sync/pull/47)) |  |
+| 10 | Container image and Helm chart | Medium | future | not started |  |
+| 11 | keepBinaries for microservices | Small | now | done ([#41](https://github.com/reubenmiller/c8y-tenant-sync/pull/41)) | Also keeps the binary a rollback (7) goes back to |
+| 12 | Exit codes per failure category | Small | now | done ([#46](https://github.com/reubenmiller/c8y-tenant-sync/pull/46)) | Documentation only |
+| 13 | Importing a deployer configuration | Small | now | done ([#48](https://github.com/reubenmiller/c8y-tenant-sync/pull/48)) |  |
 
 Not proposed: the deprecated MSD flags `--deliverUiPluginsOldMode`, `--deliverApplicationsOldMode`, `--applications-name-appkey-map` and `--microservices-name-appkey-map`, and `--noTenantInUsernameCheck`.
 
@@ -71,7 +71,7 @@ microservices:
 
 - Fields as in MSD: `resources`, `requestedResources`, `replicas`, `scale`, `appendRequiredRoles`, `livenessProbe` and `readinessProbe` (timings only; the check stays as shipped), `description`. For web apps only `description`, since the toolkit deploys a nested `c8y.application` object instead of the manifest fields.
 - **Drift-based upload.** The version alone no longer decides. The microservice is uploaded again at the same version when the stored manifest lacks a value the entry sets, so a size change needs no new release. Values the entry doesn't set are not compared. `--dry --fail-on-change` reports such drift.
-- **Removing an override.** Removing a value leaves the tenant unchanged until the next version, as in MSD, unless we compare with the shipped manifest too. To decide: re-upload when the stored manifest differs from the shipped manifest plus overrides (exact), or only when an override is missing (MSD's behavior, which can't revert).
+- **Removing an override.** Removing a value leaves the tenant unchanged until the next version, as in MSD, unless we compare with the shipped manifest too. Decided and implemented: the exact comparison. The microservice is uploaded again when the stored manifest differs from the shipped manifest plus the overrides, so removing an override reverts it, and `manifest: {}` reverts all of them.
 - Per-environment values come from `include`: a base manifest declares the microservice and each environment's file adds `manifest`. The include merge must combine the two entries field by field, not replace the whole entry.
 - Validation as in [MSD ADR-0002](https://github.com/Cumulocity-IoT/microservice-deployer/blob/main/decisions/mdep-adr-0002-manifest-overrides.md): Kubernetes quantities, role names, probe ranges, requests not above limits.
 
@@ -101,7 +101,7 @@ microservices:
 - Credentials are sent only while redirects keep the same scheme, host and port, as in MSD.
 - Resumable downloads and retries, see 8.
 - The version comes from the filename, as for local files. A `version` field covers URLs without one.
-- Open question: whether a listing (for example `latest` in an Artifactory folder) is needed, or exact paths are enough.
+- Open question: whether a listing (for example `latest` in an Artifactory folder) is needed, or exact paths are enough. The implementation supports exact paths only.
 
 ### 4. Rolling tags and tag realignment
 
@@ -236,6 +236,13 @@ Repeating the entire run isn't ideal, though:
 So the proposal is `--retry-failed N` (default 0): after the run, apply again only the sections with failed items, up to N times, with a backoff in between. Items which succeeded aren't touched, since the section compares again and finds them unchanged. Commands and hooks of a section are repeated only when that section failed, and a failed hook is never retried. The report records each attempt, and an item which failed and then succeeded is reported once, as its final action, with the number of attempts.
 
 Retrying per section rather than per item keeps the order between sections (a role created before the user who gets it), and keeps the retry simple, since the sections already work out what to change.
+
+As implemented ([#49](https://github.com/reubenmiller/c8y-tenant-sync/pull/49)), with these details:
+
+- Retries run only for the target tenants with failures. A section stopped by an error runs again with every section after it, and targets the run never reached run in full.
+- Commands rerun only the failed group, from the failed action on, so actions which succeeded never run twice.
+- A failing `pre` hook or a cancelled run ends without retries. Microservices which didn't become ready (7) are not retried, since a retry would deploy the version which just failed to start again.
+- `--retry-failed-delay` (default 30s) doubles with each retry, up to 5 minutes. Both settings are flags only, not part of the manifest.
 
 ### 9. Renaming applications and changing keys
 

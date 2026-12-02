@@ -1,0 +1,151 @@
+# Default values of the tenant-sync chart. See README.md for examples.
+
+image:
+  repository: ghcr.io/reubenmiller/c8y-tenant-sync
+  # Defaults to the chart's appVersion
+  tag: ""
+  # Pin the image by digest, e.g. sha256:..., which takes precedence over the tag
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# The manifest to apply. Set either content or existingConfigMap.
+manifest:
+  # The manifest itself, as YAML (an object) or as a string. It is rendered into a ConfigMap.
+  content: {}
+  # Name of an existing ConfigMap with the manifest, instead of content. All keys of the
+  # ConfigMap are mounted next to each other, so a manifest can include other files of it.
+  existingConfigMap: ""
+  # The key (file name) of the manifest in the ConfigMap
+  file: tenant.yaml
+
+# The tenant credentials, read from an existing Secret. Never put credentials in values.
+credentials:
+  # Name of the Secret (required)
+  existingSecret: ""
+  # The key in the Secret of each C8Y_* variable. Leave a key empty to not set the variable.
+  # The host is required; set user and password, or a token.
+  keys:
+    host: C8Y_HOST
+    tenant: C8Y_TENANT
+    user: C8Y_USER
+    password: C8Y_PASSWORD
+    token: ""
+
+# Decrypt sops encrypted manifests (and included files) with an age key from a Secret.
+# For other key types (cloud KMS, Vault), set their variables with extraEnv instead.
+sops:
+  # Name of the Secret with the age key; empty turns this off
+  existingSecret: ""
+  # The key in the Secret, mounted as the file SOPS_AGE_KEY_FILE points to
+  key: age.key
+
+# Arguments added to every run of the Job and the CronJob, e.g.
+#   [--retry-failed, "2", --wait, deferred, --only, "microservices,applications,extensions"]
+extraArgs: []
+
+# Extra environment variables of the container, e.g. GITHUB_TOKEN from a Secret
+extraEnv: []
+#  - name: GITHUB_TOKEN
+#    valueFrom:
+#      secretKeyRef:
+#        name: github-token
+#        key: token
+
+# Extra envFrom sources of the container
+extraEnvFrom: []
+
+# Files the run writes: the --report file and the values of ${generate:NAME} references
+# (--secrets-file). The default emptyDir is lost when the pod ends, so use a
+# PersistentVolumeClaim to keep generated values between runs.
+data:
+  mountPath: /data
+  # A volume source; empty is an emptyDir
+  volume: {}
+  #  persistentVolumeClaim:
+  #    claimName: tenant-sync-data
+
+# Write the run report to a file as well (it is always printed to the log)
+report:
+  enabled: false
+  # Relative to data.mountPath; the format comes from the extension (.json or .md)
+  file: report.json
+
+# A Job which applies the manifest on every install and upgrade of the release
+job:
+  enabled: true
+  # Run the Job as a Helm hook (post-install, post-upgrade). Helm deletes the previous Job
+  # before it creates the next one, so an upgrade never hits the immutable Job spec, and
+  # "helm upgrade" waits for the Job and fails when it fails. Set the Helm (or Flux)
+  # timeout above activeDeadlineSeconds.
+  # Without the hook, the Job is a normal resource named after a checksum of the manifest
+  # and the arguments, so a change creates a new Job.
+  hook: true
+  # Arguments added to this Job only, e.g. [--dry] for a preview
+  extraArgs: []
+  backoffLimit: 1
+  activeDeadlineSeconds: 1800
+  # Deletes the finished Job (and its pod logs) after this many seconds; null keeps it
+  ttlSecondsAfterFinished: null
+
+# A CronJob which applies the manifest on a schedule, or checks for drift
+cronJob:
+  enabled: false
+  schedule: "0 3 * * *"
+  # e.g. Europe/Berlin; empty uses the time zone of the kube-controller-manager
+  timeZone: ""
+  # Check for drift only: run with --dry --fail-on-change, so a job fails when the tenant
+  # no longer matches the manifest. Set to false to apply the manifest on each run.
+  driftCheck: true
+  # Arguments added to the CronJob only
+  extraArgs: []
+  suspend: false
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: null
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: null
+
+# Name of a ServiceAccount, e.g. for workload identity with a cloud KMS for sops.
+# The pod doesn't use the Kubernetes API, so the token is not mounted by default.
+serviceAccountName: ""
+automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# /tmp holds the work files of a run, such as downloaded microservice binaries
+tmp:
+  sizeLimit: 2Gi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""

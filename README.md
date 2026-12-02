@@ -78,6 +78,18 @@ Update it later with:
 c8y extensions update tenant-sync
 ```
 
+### Container image
+
+A multi-arch image (`linux/amd64`, `linux/arm64`) with the binary, go-c8y-cli and sops is published with each release, for CI jobs in containers and Kubernetes:
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" \
+  -e C8Y_HOST -e C8Y_USER -e C8Y_PASSWORD \
+  ghcr.io/reubenmiller/c8y-tenant-sync:0.16.0 run tenant.yaml --dry
+```
+
+The [example Helm chart](charts/tenant-sync/README.md) runs it as a Kubernetes Job on each install and upgrade, and optionally as a CronJob for scheduled runs or drift checks. See **[Container image and Kubernetes](docs/kubernetes.md)** for GitHub Actions, GitLab CI, a Flux HelmRelease and moving from a microservice-deployer HelmRelease.
+
 ## Usage
 
 The CLI follows the usual init → validate → run workflow:
@@ -2625,7 +2637,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: validation and a dry-run preview on pull requests, applying on `main` after an approval, a nightly drift check, several tenants, and encrypted manifests. The binary also runs on its own with the same `C8Y_*` variables, without go-c8y-cli. Add `--report` to keep a record of each run, see [Run reports](#run-reports).
+For GitLab CI and other systems which run jobs in containers, use the [container image](docs/kubernetes.md). The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: validation and a dry-run preview on pull requests, applying on `main` after an approval, a nightly drift check, several tenants, and encrypted manifests. The binary also runs on its own with the same `C8Y_*` variables, without go-c8y-cli. Add `--report` to keep a record of each run, see [Run reports](#run-reports).
 
 ### Moving from the microservice-deployer
 
@@ -2791,7 +2803,13 @@ go run . schema --output-file tenant.schema.json
 
 ### Releasing
 
-Push a `v*` tag. The [release workflow](.github/workflows/release.yml) runs the tests, validates the extension, and publishes the release archives (`c8y-tenant-sync_<version>_<os>_<arch>.tar.gz`/`.zip` with `checksums.txt`) with [GoReleaser](https://goreleaser.com). `c8y extensions install` picks the archive for the user's platform.
+Push a `v*` tag. The [release workflow](.github/workflows/release.yml) runs the tests, validates the extension, and publishes the release archives (`c8y-tenant-sync_<version>_<os>_<arch>.tar.gz`/`.zip` with `checksums.txt`) with [GoReleaser](https://goreleaser.com). `c8y extensions install` picks the archive for the user's platform. It then pushes the [container image](docs/kubernetes.md) to `ghcr.io/reubenmiller/c8y-tenant-sync`, tagged with the version, the minor version and `latest`.
+
+The versions of go-c8y-cli, sops and the base images in the [Dockerfile](Dockerfile) are pinned (base images by digest, downloads by checksum). Update them in a pull request. Build the image locally with:
+
+```bash
+docker buildx build --platform linux/amd64,linux/arm64 -t c8y-tenant-sync .
+```
 
 ```bash
 git tag v0.1.0

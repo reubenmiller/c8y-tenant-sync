@@ -75,7 +75,7 @@ type DeploymentSpec struct {
 	Versions ManagedList[DeploymentVersionSpec] `yaml:"versions" json:"versions,omitempty,omitzero" jsonschema:"description=Versions (target states) of the deployment\\, matched by version. A list (additive: versions which are not listed are kept and only versions with state absent are deleted) or {mode: exact\\, items: [...]}: the versions which are not listed are deleted too (except the active version). Versions are created in the order listed; each version which is not a draft becomes the active one when it is created"`
 
 	// ActiveVersion is published or activated last
-	ActiveVersion string `yaml:"activeVersion" json:"activeVersion,omitempty" jsonschema:"description=Version which is rolled out: published when it is a draft\\, activated (a rollback) when it was published before; applied after the versions; left alone when omitted,example=1.0.0"`
+	ActiveVersion string `yaml:"activeVersion" json:"activeVersion,omitempty" jsonschema:"description=Version which is rolled out: published when it is a draft\\, activated (a rollback) when it was published before; applied after the versions are created and updated and before versions are deleted; left alone when omitted,example=1.0.0"`
 }
 
 // Absent reports whether the deployment is to be deleted

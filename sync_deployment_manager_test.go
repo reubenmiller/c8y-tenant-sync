@@ -542,3 +542,39 @@ deploymentManager:
 	assert.Equal(t, "1.0.0", d.Versions.Items[0].Version)
 	assert.Empty(t, validateDeploymentManager(m.DeploymentManager))
 }
+
+func TestSyncDeploymentManagerRollbackDeletesTheReplacedVersion(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	f.addState("fleet", map[string]any{"version": "1.0.0", "status": targetStatePublished, "modules": []any{}})
+	f.addState("fleet", map[string]any{"version": "1.1.0", "status": targetStatePublished, "modules": []any{}})
+	f.addState("fleet", map[string]any{"version": "1.2.0", "status": targetStatePublished, "modules": []any{}})
+	require.Equal(t, "1.2.0", f.deployments["fleet"]["activeTargetStateVersion"])
+
+	// 1.2.0 is active: it is rolled back from first, so both 1.1.0 (absent)
+	// and 1.2.0 (not listed) can be deleted in the same run
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped", ActiveVersion: "1.0.0",
+		Versions: ExactList(
+			DeploymentVersionSpec{Version: "1.0.0"},
+			DeploymentVersionSpec{Version: "1.1.0", State: DeploymentStateAbsent},
+		),
+	}}}))
+	results := dmResults(s)
+	assert.Equal(t, ActionUpdated, results["fleet/activeVersion"].Action, results["fleet/activeVersion"].Err)
+	assert.Equal(t, ActionDeleted, results["fleet@1.1.0"].Action, results["fleet@1.1.0"].Err)
+	assert.Equal(t, ActionDeleted, results["fleet@1.2.0"].Action, results["fleet@1.2.0"].Err)
+	assert.Equal(t, "1.0.0", f.deployments["fleet"]["activeTargetStateVersion"])
+	assert.Equal(t, []string{
+		"POST /fleet/targetstates/1.0.0/activate",
+		"DELETE /fleet/targetstates/1.1.0",
+		"DELETE /fleet/targetstates/1.2.0",
+	}, f.writes)
+}
+
+func TestDryRunReadsTenantForDeploymentManager(t *testing.T) {
+	manifest := &Manifest{DeploymentManager: &DeploymentManagerSpec{Deployments: []DeploymentSpec{{Key: "fleet"}}}}
+	assert.True(t, dryRunReadsTenant(manifest, nil))
+	assert.True(t, dryRunReadsTenant(manifest, []string{SectionDeploymentManager}))
+	assert.False(t, dryRunReadsTenant(manifest, []string{SectionDeviceGroups}))
+}

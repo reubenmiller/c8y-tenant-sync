@@ -291,6 +291,10 @@ func deploymentDiff(spec DeploymentSpec, current jsonmodels.Deployment) map[stri
 // versions of a deployment. existing are the versions in the tenant (nil for
 // a new deployment), order their order of creation and active the version
 // which is rolled out.
+//
+// The versions are created and updated first, then activeVersion is applied
+// and the versions are deleted last, so a version which is rolled back from
+// (or replaced) in the same run is no longer active when it is deleted.
 func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, order []string, active string) {
 	listed := map[string]bool{}
 	for _, version := range spec.Versions.Items {
@@ -299,7 +303,7 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 		current, found := existing[version.Version]
 		switch {
 		case version.Absent():
-			s.deleteDeploymentVersion(ctx, spec.Key, version.Version, found, active)
+			// deleted below
 		case !found:
 			if s.createDeploymentVersion(ctx, spec.Key, version) && !version.Draft {
 				active = version.Version
@@ -311,21 +315,27 @@ func (s *Syncer) syncDeploymentVersions(ctx context.Context, reader *api.Client,
 		}
 	}
 
+	if spec.ActiveVersion != "" {
+		active = s.ensureActiveVersion(ctx, reader, spec, existing, active)
+	}
+
+	for _, version := range spec.Versions.Items {
+		if version.Absent() {
+			_, found := existing[version.Version]
+			s.deleteDeploymentVersion(ctx, spec.Key, version.Version, found, active)
+		}
+	}
 	if spec.Versions.Exact() {
 		for _, version := range order {
 			if listed[version] {
 				continue
 			}
-			if version == active || version == spec.ActiveVersion {
+			if version == active {
 				s.record(SectionDeploymentManager, spec.Key+"@"+version, ActionSkipped, "not listed, but kept: it is the active version", nil)
 				continue
 			}
 			s.deleteDeploymentVersion(ctx, spec.Key, version, true, active)
 		}
-	}
-
-	if spec.ActiveVersion != "" {
-		s.ensureActiveVersion(ctx, reader, spec, existing, active)
 	}
 }
 
@@ -442,13 +452,13 @@ func (s *Syncer) deleteDeploymentVersion(ctx context.Context, key, version strin
 
 // ensureActiveVersion makes activeVersion the active version of the
 // deployment: a draft is published, a published version is activated (a
-// rollback)
-func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, active string) {
+// rollback). It returns the active version afterwards.
+func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, spec DeploymentSpec, existing map[string]jsonmodels.DeploymentTargetState, active string) string {
 	item := spec.Key + "/activeVersion"
 	want := spec.ActiveVersion
 	if want == active {
 		s.record(SectionDeploymentManager, item, ActionUnchanged, want, nil)
-		return
+		return active
 	}
 
 	status := ""
@@ -461,14 +471,14 @@ func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, sp
 			result := reader.DeploymentManager.TargetStates.Get(ctx, spec.Key, want, targetstates.GetOptions{})
 			if result.Err != nil {
 				s.record(SectionDeploymentManager, item, ActionFailed, "activate "+want, result.Err)
-				return
+				return active
 			}
 			status = result.Data.Status()
 		}
 	} else {
 		s.record(SectionDeploymentManager, item, ActionFailed, "activate "+want,
 			fmt.Errorf("version %q does not exist in the deployment and is not listed in its versions", want))
-		return
+		return active
 	}
 
 	detail := "publish " + want
@@ -477,7 +487,7 @@ func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, sp
 	}
 	if s.DryRun {
 		s.record(SectionDeploymentManager, item, ActionPlanned, detail, nil)
-		return
+		return want
 	}
 	var err error
 	if status == targetStatePublished {
@@ -487,9 +497,10 @@ func (s *Syncer) ensureActiveVersion(ctx context.Context, reader *api.Client, sp
 	}
 	if err != nil {
 		s.record(SectionDeploymentManager, item, ActionFailed, detail, err)
-		return
+		return active
 	}
 	s.record(SectionDeploymentManager, item, ActionUpdated, detail, nil)
+	return want
 }
 
 // listedVersion reports whether a version is listed (and present) in the

@@ -606,7 +606,7 @@
         },
         "activeVersion": {
           "type": "string",
-          "description": "Version which is rolled out: published when it is a draft, activated (a rollback) when it was published before; applied after the versions; left alone when omitted",
+          "description": "Version which is rolled out: published when it is a draft, activated (a rollback) when it was published before; applied after the versions are created and updated and before versions are deleted; left alone when omitted",
           "examples": [
             "1.0.0"
           ]

@@ -1282,6 +1282,7 @@ extensions:
         repo: acme/my-widget-plugin
         assets: ["my-widget-plugin-*.zip"]
     tags: [latest]            # tags of a newly uploaded version (default: [latest])
+    availability: SHARED      # PRIVATE, SHARED or MARKET (default: left as it is)
 ```
 
 - The version is read from the archive filename (`my-widget-plugin-1.2.0.zip`) or the release tag without downloading. When the version is already on the extension, nothing is downloaded. Otherwise the archive is downloaded and the version in its `cumulocity.json` is used.
@@ -1293,6 +1294,13 @@ extensions:
   ```
 - A version uploaded with the `latest` tag becomes the active version of the extension, as when you upload it in the Administration application. An extension without an active version gets its `latest` version activated on the next run.
 - Versions are never deleted, and `--force` does not upload a version which is already on the extension.
+- `availability` decides who can see and install the extension, as on the extension's page in the Administration application: `PRIVATE` for the tenant running the sync only, `SHARED` for its subtenants too, and `MARKET` for every tenant. It is set when the extension is created and kept in sync on every run, also when the version is already uploaded:
+
+  ```
+    ↻ [extensions] my-widget-plugin (updated): version 1.2.0 already uploaded; availability PRIVATE -> SHARED
+  ```
+
+  Without `availability`, a new extension gets the platform default (`PRIVATE`) and the availability of an existing one is left as it is, so a change made in the Administration application is kept.
 
 Install extensions into a web application with its `extensions` list. Each entry is `<name>[@<version or tag>]` (default: `latest`), or an object with `name`, `version` and `installed`:
 

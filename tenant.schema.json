@@ -708,6 +708,15 @@
           },
           "type": "array",
           "description": "Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"
+        },
+        "availability": {
+          "type": "string",
+          "enum": [
+            "PRIVATE",
+            "SHARED",
+            "MARKET"
+          ],
+          "description": "Who can see and install the extension: PRIVATE for the tenant running the sync only, SHARED for its subtenants too, MARKET for every tenant. Set when the extension is created and kept in sync on every run; when not set, a new extension gets the platform default (PRIVATE) and the availability of an existing one is left as it is"
         }
       },
       "additionalProperties": false,

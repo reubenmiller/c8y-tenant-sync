@@ -1872,6 +1872,19 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ParentApplicationSource": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Name of the application to clone (default: the name of the entry)",
+          "examples": [
+            "devicemanagement"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "ProbeTimings": {
       "properties": {
         "initialDelaySeconds": {
@@ -2858,6 +2871,10 @@
         "cloudsmith": {
           "$ref": "#/$defs/CloudsmithSource",
           "description": "Pull packages from a Cloudsmith repository (e.g. the public thin-edge.io repositories); the name and version and architecture come from the package metadata"
+        },
+        "parent": {
+          "$ref": "#/$defs/ParentApplicationSource",
+          "description": "Web applications only: clone the application of the same name which the owner tenant uses but does not own (e.g. devicemanagement provided by its parent or the management tenant). Its manifest.version is compared without downloading and the binary is only copied when the version differs. Write parent: {} to clone the application of the entry name"
         },
         "optional": {
           "type": "boolean",

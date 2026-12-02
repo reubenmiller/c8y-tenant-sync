@@ -48,10 +48,11 @@ func fakeHostedTenant(t *testing.T, apps ...map[string]any) *fakeC8y {
 	url := f.server.URL
 	builtin := map[string]any{
 		"id": "1", "name": "devicemanagement", "type": "HOSTED", "contextPath": "devicemanagement",
-		"self":        url + "/application/applications/1",
-		"owner":       map[string]any{"tenant": map[string]any{"id": "management"}},
-		"manifest":    map[string]any{"version": "1025.14.0"},
-		"description": builtinDescription,
+		"self":            url + "/application/applications/1",
+		"owner":           map[string]any{"tenant": map[string]any{"id": "management"}},
+		"manifest":        map[string]any{"version": "1025.14.0"},
+		"activeVersionId": "500",
+		"description":     builtinDescription,
 	}
 	all := append([]map[string]any{builtin}, apps...)
 	// The tenant is subscribed to the built-in application and its own copies

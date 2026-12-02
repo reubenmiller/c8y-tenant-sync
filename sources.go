@@ -25,6 +25,10 @@ import (
 // Sources marked optional are skipped instead of failing on these.
 var ErrNothingToDo = errors.New("nothing to do")
 
+// errParentSourceNotResolvable is returned for a parent source, which is
+// read from the tenant during the sync instead of being resolved to files
+var errParentSourceNotResolvable = errors.New("source.parent is cloned from the tenant during the sync and can't be resolved to a file")
+
 // ResolvedFile is a single artifact produced by resolving a Source.
 // Either Path (a local file, possibly downloaded to a temp dir) or URL
 // (external reference, no binary upload) is set.
@@ -106,6 +110,8 @@ func (r *SourceResolver) Resolve(source Source) ([]ResolvedFile, error) {
 		return r.resolveHTTP(source.HTTP)
 	case source.Cloudsmith != nil:
 		return r.resolveCloudsmith(source.Cloudsmith)
+	case source.Parent != nil:
+		return nil, errParentSourceNotResolvable
 	default:
 		return nil, fmt.Errorf("source is empty")
 	}

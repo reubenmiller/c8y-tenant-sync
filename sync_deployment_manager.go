@@ -43,19 +43,22 @@ const (
 // A dry run compares with the tenant when it can read it, and otherwise
 // lists the planned changes.
 func (s *Syncer) SyncDeploymentManager(ctx context.Context, spec *DeploymentManagerSpec) error {
-	if spec.count() == 0 {
+	if !spec.active() {
 		return nil
 	}
 	fmt.Printf("🧪 %s: %s\n", SectionDeploymentManager, deploymentManagerPreviewNote)
 
 	reader := s.readClient()
 	if reader == nil {
-		for _, deployment := range spec.Deployments {
+		for _, deployment := range spec.Deployments.Items {
 			detail := "ensure deployment"
 			if deployment.Absent() {
 				detail = "delete if it exists"
 			}
-			s.record(SectionDeploymentManager, deployment.Key, ActionPlanned, detail, nil)
+			s.record(SectionDeploymentManager, deployment.Key, ActionPlanned, detail+spec.Deployments.describeMode("deployments"), nil)
+		}
+		if spec.Deployments.Exact() && spec.Deployments.Len() == 0 {
+			s.record(SectionDeploymentManager, "deployments", ActionPlanned, "mode exact: delete every deployment", nil)
 		}
 		return nil
 	}
@@ -63,21 +66,36 @@ func (s *Syncer) SyncDeploymentManager(ctx context.Context, spec *DeploymentMana
 	existing, err := listDeployments(ctx, reader)
 	if err != nil {
 		err = deploymentManagerUnavailable(err)
-		for _, deployment := range spec.Deployments {
+		for _, deployment := range spec.Deployments.Items {
 			s.record(SectionDeploymentManager, deployment.Key, ActionFailed, "list deployments", err)
+		}
+		if spec.Deployments.Len() == 0 {
+			s.record(SectionDeploymentManager, "deployments", ActionFailed, "list deployments", err)
 		}
 		return nil
 	}
 
-	for _, deployment := range spec.Deployments {
+	listed := map[string]bool{}
+	for _, deployment := range spec.Deployments.Items {
+		listed[deployment.Key] = true
 		current, found := existing[deployment.Key]
 		switch {
 		case deployment.Absent():
-			s.deleteDeployment(ctx, deployment, found)
+			s.deleteDeployment(ctx, deployment, found, "")
 		case !found:
 			s.createDeployment(ctx, reader, deployment)
 		default:
 			s.updateDeployment(ctx, reader, deployment, current)
+		}
+	}
+
+	// mode exact: the deployments which are not listed are deleted, with
+	// all their versions, once the listed ones are synced
+	if spec.Deployments.Exact() {
+		for _, key := range slices.Sorted(maps.Keys(existing)) {
+			if !listed[key] {
+				s.deleteDeployment(ctx, DeploymentSpec{Key: key, State: DeploymentStateAbsent}, true, "not listed, mode exact")
+			}
 		}
 	}
 	return nil
@@ -127,13 +145,13 @@ func listTargetStates(ctx context.Context, client *api.Client, key string) (map[
 
 // deleteDeployment deletes a deployment with state absent (and with it all
 // its versions) if it exists
-func (s *Syncer) deleteDeployment(ctx context.Context, spec DeploymentSpec, found bool) {
+func (s *Syncer) deleteDeployment(ctx context.Context, spec DeploymentSpec, found bool, reason string) {
 	if !found {
 		s.record(SectionDeploymentManager, spec.Key, ActionUnchanged, "absent", nil)
 		return
 	}
 	if s.DryRun {
-		s.record(SectionDeploymentManager, spec.Key, ActionPlanned, "delete (with all its versions)", nil)
+		s.record(SectionDeploymentManager, spec.Key, ActionPlanned, joinDetail(reason, "delete (with all its versions)"), nil)
 		return
 	}
 	result := s.Client.DeploymentManager.Deployments.Delete(ctx, spec.Key, deployments.DeleteOptions{})
@@ -141,7 +159,12 @@ func (s *Syncer) deleteDeployment(ctx context.Context, spec DeploymentSpec, foun
 		s.record(SectionDeploymentManager, spec.Key, ActionFailed, "delete deployment", result.Err)
 		return
 	}
-	s.record(SectionDeploymentManager, spec.Key, ActionDeleted, "", nil)
+	s.record(SectionDeploymentManager, spec.Key, ActionDeleted, reason, nil)
+}
+
+// joinDetail joins the non-empty parts of a result detail
+func joinDetail(parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), ": ")
 }
 
 // createDeployment creates a deployment and its versions
@@ -713,10 +736,10 @@ func exportDeploymentManager(ctx context.Context, client *api.Client) (*Deployme
 			}
 			deployment.Versions.Items = append(deployment.Versions.Items, v)
 		}
-		spec.Deployments = append(spec.Deployments, deployment)
+		spec.Deployments.Items = append(spec.Deployments.Items, deployment)
 	}
-	sort.SliceStable(spec.Deployments, func(i, j int) bool { return spec.Deployments[i].Key < spec.Deployments[j].Key })
-	if len(spec.Deployments) == 0 {
+	sort.SliceStable(spec.Deployments.Items, func(i, j int) bool { return spec.Deployments.Items[i].Key < spec.Deployments.Items[j].Key })
+	if spec.Deployments.Len() == 0 {
 		return nil, nil
 	}
 	return spec, nil

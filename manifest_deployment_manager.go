@@ -19,7 +19,7 @@ const deploymentManagerPreviewNote = "private preview: the Deployment Manager is
 // DeploymentManagerSpec declares the deployments of the Deployment Manager
 // (gated rollouts of firmware, software and configuration to device fleets)
 type DeploymentManagerSpec struct {
-	Deployments []DeploymentSpec `yaml:"deployments" json:"deployments,omitempty" jsonschema:"description=Deployments (rollout profiles) to create/update or delete with state absent (matched by key; deployments which are not listed are never changed) with their versions"`
+	Deployments ManagedList[DeploymentSpec] `yaml:"deployments" json:"deployments,omitempty,omitzero" jsonschema:"description=Deployments (rollout profiles) with their versions\\, matched by key. A list (additive: deployments which are not listed are never changed and only deployments with state absent are deleted) or {mode: exact\\, items: [...]}: the deployments which are not listed are deleted too\\, with all their versions (an empty list deletes every deployment)"`
 }
 
 // Deployment states
@@ -157,8 +157,9 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 	}
 	var errs []string
 	keys := map[string]bool{}
-	for i, deployment := range spec.Deployments {
-		label := fmt.Sprintf("deploymentManager.deployments[%d]", i)
+	errs = append(errs, spec.Deployments.validateMode("deploymentManager.deployments")...)
+	for i, deployment := range spec.Deployments.Items {
+		label := spec.Deployments.itemPath("deploymentManager.deployments", i)
 		switch {
 		case deployment.Key == "":
 			errs = append(errs, label+": key is required")
@@ -238,12 +239,18 @@ func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
 	return errs
 }
 
-// deploymentManagerCount is the number of deployments
+// count is the number of listed deployments
 func (spec *DeploymentManagerSpec) count() int {
 	if spec == nil {
 		return 0
 	}
-	return len(spec.Deployments)
+	return spec.Deployments.Len()
+}
+
+// active reports whether the section has anything to sync: listed
+// deployments, or mode exact (an empty exact list deletes every deployment)
+func (spec *DeploymentManagerSpec) active() bool {
+	return spec != nil && !spec.Deployments.IsZero()
 }
 
 // steppedGateController is the gate controller whose step thresholds may be

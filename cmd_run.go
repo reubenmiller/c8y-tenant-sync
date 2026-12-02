@@ -501,5 +501,5 @@ func dryRunReadsTenant(manifest *Manifest, only []string) bool {
 		(len(manifest.InventoryRoles) > 0 && sectionEnabled(only, SectionInventoryRoles)) ||
 		(len(manifest.Users) > 0 && sectionEnabled(only, SectionUsers)) ||
 		(len(manifest.GlobalRoleAssignments) > 0 && sectionEnabled(only, SectionGlobalRoleAssignments)) ||
-		(manifest.DeploymentManager.count() > 0 && sectionEnabled(only, SectionDeploymentManager))
+		(manifest.DeploymentManager.active() && sectionEnabled(only, SectionDeploymentManager))
 }

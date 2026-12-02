@@ -240,7 +240,7 @@ func softwareModule(version string) map[string]any {
 func TestSyncDeploymentManagerCreatesDeploymentWithVersions(t *testing.T) {
 	f, s := newFakeDeploymentManager(t)
 	resolution := 1000
-	spec := &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	spec := &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key:                "linux-fleet",
 		Name:               "Linux fleet",
 		GateController:     "stepped",
@@ -252,7 +252,7 @@ func TestSyncDeploymentManagerCreatesDeploymentWithVersions(t *testing.T) {
 			DeploymentVersionSpec{Version: "1.0.0", Modules: []map[string]any{softwareModule("1.0.0")}},
 			DeploymentVersionSpec{Version: "1.1.0", Draft: true, Modules: []map[string]any{softwareModule("1.1.0")}},
 		),
-	}}}
+	}}}}
 
 	require.NoError(t, s.SyncDeploymentManager(context.Background(), spec))
 	results := dmResults(s)
@@ -293,7 +293,7 @@ func TestSyncDeploymentManagerUpdatesOnlyDeclaredFields(t *testing.T) {
 		Key: "linux-fleet", Name: "Linux fleet", GateController: "stepped",
 		GateConfiguration: map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 10}}},
 	}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r := dmResults(s)["linux-fleet"]
 	assert.Equal(t, ActionUpdated, r.Action, r.Err)
 	assert.Equal(t, "updated name", r.Detail)
@@ -304,7 +304,7 @@ func TestSyncDeploymentManagerUpdatesOnlyDeclaredFields(t *testing.T) {
 	s.Results = nil
 	f.ifMatch = nil
 	spec.GateConfiguration = map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 20}}}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r = dmResults(s)["linux-fleet"]
 	assert.Equal(t, "updated gateConfiguration", r.Detail)
 	assert.Equal(t, []string{`"1"`}, f.ifMatch)
@@ -314,9 +314,9 @@ func TestSyncDeploymentManagerPriorityResolutionIsFixed(t *testing.T) {
 	f, s := newFakeDeploymentManager(t)
 	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
 	resolution := 100
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
-	}}}))
+	}}}}))
 	r := dmResults(s)["fleet"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "can not be changed after the deployment is created")
@@ -341,7 +341,7 @@ func TestSyncDeploymentManagerVersionLifecycle(t *testing.T) {
 			DeploymentVersionSpec{Version: "0.9.0", State: DeploymentStateAbsent, Modules: []map[string]any{softwareModule("ignored")}},
 		),
 	}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	results := dmResults(s)
 	assert.Equal(t, ActionUnchanged, results["fleet@1.0.0"].Action, results["fleet@1.0.0"].Err)
 	assert.Equal(t, ActionUpdated, results["fleet@1.1.0"].Action, results["fleet@1.1.0"].Err)
@@ -352,7 +352,7 @@ func TestSyncDeploymentManagerVersionLifecycle(t *testing.T) {
 	// Publishing the draft with activeVersion
 	s.Results = nil
 	spec.ActiveVersion = "1.1.0"
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r := dmResults(s)["fleet/activeVersion"]
 	assert.Equal(t, ActionUpdated, r.Action, r.Err)
 	assert.Equal(t, "publish 1.1.0", r.Detail)
@@ -361,7 +361,7 @@ func TestSyncDeploymentManagerVersionLifecycle(t *testing.T) {
 	// Rolling back activates the published 1.0.0
 	s.Results = nil
 	spec.ActiveVersion = "1.0.0"
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r = dmResults(s)["fleet/activeVersion"]
 	assert.Equal(t, "activate 1.0.0 (rollback)", r.Detail)
 	assert.Equal(t, "1.0.0", f.deployments["fleet"]["activeTargetStateVersion"])
@@ -369,7 +369,7 @@ func TestSyncDeploymentManagerVersionLifecycle(t *testing.T) {
 	// A published version is immutable
 	s.Results = nil
 	spec.Versions.Items[0].Modules = []map[string]any{softwareModule("1.0.1")}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r = dmResults(s)["fleet@1.0.0"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "add the change as a new version")
@@ -381,10 +381,10 @@ func TestSyncDeploymentManagerExactVersionsKeepTheActiveVersion(t *testing.T) {
 	f.addState("fleet", map[string]any{"version": "1.0.0", "status": targetStatePublished, "modules": []any{}})
 	f.addState("fleet", map[string]any{"version": "old-draft", "status": targetStateDraft, "modules": []any{}})
 
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: ExactList(DeploymentVersionSpec{Version: "2.0.0", Draft: true}),
-	}}}))
+	}}}}))
 	results := dmResults(s)
 	assert.Equal(t, ActionCreated, results["fleet@2.0.0"].Action, results["fleet@2.0.0"].Err)
 	assert.Equal(t, ActionDeleted, results["fleet@old-draft"].Action, results["fleet@old-draft"].Err)
@@ -397,10 +397,10 @@ func TestSyncDeploymentManagerDeletesAbsentDeployment(t *testing.T) {
 	f, s := newFakeDeploymentManager(t)
 	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
 
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "fleet", State: DeploymentStateAbsent, Name: "kept fields are ignored"},
 		{Key: "never-existed", State: DeploymentStateAbsent},
-	}}))
+	}}}))
 	results := dmResults(s)
 	assert.Equal(t, ActionDeleted, results["fleet"].Action, results["fleet"].Err)
 	assert.Equal(t, ActionUnchanged, results["never-existed"].Action)
@@ -413,12 +413,12 @@ func TestSyncDeploymentManagerDryRunWritesNothing(t *testing.T) {
 	s.DryRun = true
 	s.DryRunReader = s.Client
 
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "fleet", Name: "Fleet", GateController: "stepped", ActiveVersion: "1.0.0",
 			Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0.0", Draft: true})},
 		{Key: "new", Name: "New", GateController: "stepped",
 			Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0.0"})},
-	}}))
+	}}}))
 	assert.Empty(t, f.writes)
 	results := dmResults(s)
 	assert.Equal(t, "update name", results["fleet"].Detail)
@@ -434,9 +434,9 @@ func TestSyncDeploymentManagerDryRunWritesNothing(t *testing.T) {
 func TestSyncDeploymentManagerUnavailable(t *testing.T) {
 	f, s := newFakeDeploymentManager(t)
 	f.unavailable = true
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "fleet", Name: "Fleet", GateController: "stepped"},
-	}}))
+	}}}))
 	r := dmResults(s)["fleet"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "private preview")
@@ -459,8 +459,8 @@ func TestExportDeploymentManager(t *testing.T) {
 
 	spec, err := exportDeploymentManager(context.Background(), s.Client)
 	require.NoError(t, err)
-	require.Len(t, spec.Deployments, 1)
-	d := spec.Deployments[0]
+	require.Equal(t, 1, spec.Deployments.Len())
+	d := spec.Deployments.Items[0]
 	assert.Equal(t, "PAUSED", d.Status)
 	assert.Equal(t, "error rate", *d.StatusReason)
 	assert.Equal(t, "1.0.0", d.ActiveVersion)
@@ -494,7 +494,7 @@ func TestExportDeploymentManager(t *testing.T) {
 
 func TestValidateDeploymentManager(t *testing.T) {
 	resolution := 50
-	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "has.dot", Name: "x", GateController: "stepped"},
 		{Key: "a"},
 		{Key: "a", Name: "x", GateController: "stepped"},
@@ -509,7 +509,7 @@ func TestValidateDeploymentManager(t *testing.T) {
 			ActiveVersion: "2.0"},
 		// An absent entry keeps its other fields without errors
 		{Key: "c", State: DeploymentStateAbsent, Status: "RUNNING"},
-	}})
+	}}})
 	joined := strings.Join(errs, "\n")
 	for _, want := range []string{
 		`deployments[0]: key "has.dot" may only contain`,
@@ -548,7 +548,7 @@ deploymentManager:
                   firmware: {name: image, version: 1.0.0, url: "https://example.com/image"}
 `), &m))
 	require.Equal(t, 1, m.DeploymentManager.count())
-	d := m.DeploymentManager.Deployments[0]
+	d := m.DeploymentManager.Deployments.Items[0]
 	assert.True(t, d.Versions.Exact())
 	assert.Equal(t, "1.0.0", d.Versions.Items[0].Version)
 	assert.Empty(t, validateDeploymentManager(m.DeploymentManager))
@@ -564,13 +564,13 @@ func TestSyncDeploymentManagerRollbackDeletesTheReplacedVersion(t *testing.T) {
 
 	// 1.2.0 is active: it is rolled back from first, so both 1.1.0 (absent)
 	// and 1.2.0 (not listed) can be deleted in the same run
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped", ActiveVersion: "1.0.0",
 		Versions: ExactList(
 			DeploymentVersionSpec{Version: "1.0.0"},
 			DeploymentVersionSpec{Version: "1.1.0", State: DeploymentStateAbsent},
 		),
-	}}}))
+	}}}}))
 	results := dmResults(s)
 	assert.Equal(t, ActionUpdated, results["fleet/activeVersion"].Action, results["fleet/activeVersion"].Err)
 	assert.Equal(t, ActionDeleted, results["fleet@1.1.0"].Action, results["fleet@1.1.0"].Err)
@@ -584,7 +584,7 @@ func TestSyncDeploymentManagerRollbackDeletesTheReplacedVersion(t *testing.T) {
 }
 
 func TestDryRunReadsTenantForDeploymentManager(t *testing.T) {
-	manifest := &Manifest{DeploymentManager: &DeploymentManagerSpec{Deployments: []DeploymentSpec{{Key: "fleet"}}}}
+	manifest := &Manifest{DeploymentManager: &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{Key: "fleet"}}}}}
 	assert.True(t, dryRunReadsTenant(manifest, nil))
 	assert.True(t, dryRunReadsTenant(manifest, []string{SectionDeploymentManager}))
 	assert.False(t, dryRunReadsTenant(manifest, []string{SectionDeviceGroups}))
@@ -619,7 +619,7 @@ func TestSyncDeploymentManagerPercentageThresholds(t *testing.T) {
 		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
 		GateConfiguration: percentSteps("30%", "100%"),
 	}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Equal(t, percentSteps(float64(300), float64(1000)), f.deployments["fleet"]["gateConfiguration"])
 
 	// Unchanged on the next run, also without priorityResolution in the
@@ -627,31 +627,31 @@ func TestSyncDeploymentManagerPercentageThresholds(t *testing.T) {
 	s.Results = nil
 	f.writes = nil
 	spec.PriorityResolution = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Empty(t, f.writes)
 	assert.Equal(t, ActionUnchanged, dmResults(s)["fleet"].Action)
 
 	// A changed percentage is written as the number of priorities
 	s.Results = nil
 	spec.GateConfiguration = percentSteps("50%", "100%")
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Equal(t, "updated gateConfiguration", dmResults(s)["fleet"].Detail)
 	assert.Equal(t, percentSteps(float64(500), float64(1000)), f.deployments["fleet"]["gateConfiguration"])
 
 	// A new deployment without priorityResolution gets the API default
 	s.Results = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "default", Name: "Default", GateController: "stepped", GateConfiguration: percentSteps("5%"),
-	}}}))
+	}}}}))
 	assert.Equal(t, percentSteps(float64(500)), f.deployments["default"]["gateConfiguration"])
 }
 
 func TestValidateGateThresholdPercentages(t *testing.T) {
-	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "ok", Name: "x", GateController: "stepped", GateConfiguration: percentSteps("0%", "30%", 600, "100%")},
 		{Key: "range", Name: "x", GateController: "stepped", GateConfiguration: percentSteps("120%", "-1%", "abc", "30")},
 		{Key: "other", Name: "x", GateController: "custom", GateConfiguration: percentSteps("30%", 300)},
-	}})
+	}}})
 	joined := strings.Join(errs, "\n")
 	assert.NotContains(t, joined, "deployments[0]")
 	for _, want := range []string{
@@ -681,7 +681,7 @@ deploymentManager:
           - {id: all, threshold: 100%}
 `), &m))
 	assert.Empty(t, validateDeploymentManager(m.DeploymentManager))
-	d := m.DeploymentManager.Deployments[0]
+	d := m.DeploymentManager.Deployments.Items[0]
 	assert.Equal(t, percentSteps(int64(300), int64(1000))["steps"].([]any)[0].(map[string]any)["threshold"],
 		d.gateConfigurationFor(d.creationResolution())["steps"].([]any)[0].(map[string]any)["threshold"])
 }
@@ -757,7 +757,7 @@ func TestSyncDeploymentManagerRepositoryReferences(t *testing.T) {
 			DeploymentVersionSpec{Version: "1.1", Draft: true, Modules: []map[string]any{softwareRef("tedge", "latest")}},
 		),
 	}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	results := dmResults(s)
 	require.Equal(t, ActionCreated, results["fleet@1.0"].Action, results["fleet@1.0"].Err)
 	assert.Equal(t, "published (becomes the active version); software tedge 1.6.0, configuration agent-config", results["fleet@1.0"].Detail)
@@ -772,14 +772,14 @@ func TestSyncDeploymentManagerRepositoryReferences(t *testing.T) {
 	// Unchanged while the repository is
 	s.Results = nil
 	f.writes = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Empty(t, f.writes)
 
 	// A newer version: the draft follows it, the published version stays
 	// as it was published and says so
 	s.Results = nil
 	f.software["tedge"] = append(f.software["tedge"], "1.7.0")
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	results = dmResults(s)
 	assert.Equal(t, ActionUnchanged, results["fleet@1.0"].Action, results["fleet@1.0"].Err)
 	assert.Equal(t, "software tedge: 1.7.0 is selected now (published with 1.6.0): add a new version to roll it out", results["fleet@1.0"].Detail)
@@ -791,7 +791,7 @@ func TestSyncDeploymentManagerRepositoryReferences(t *testing.T) {
 	// A changed module of a published version still fails
 	s.Results = nil
 	spec.Versions.Items[0].Modules = []map[string]any{softwareRef("tedge", "latest")}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Equal(t, ActionFailed, dmResults(s)["fleet@1.0"].Action)
 }
 
@@ -799,10 +799,10 @@ func TestSyncDeploymentManagerReferenceNotFound(t *testing.T) {
 	f, s := newFakeDeploymentManager(t)
 	f.software = map[string][]string{}
 	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("missing", "latest")}}),
-	}}}))
+	}}}}))
 	r := dmResults(s)["fleet@1.0"]
 	assert.Equal(t, ActionFailed, r.Action)
 	assert.ErrorContains(t, r.Err, "software missing (versionSelector latest)")
@@ -816,10 +816,10 @@ func TestSyncDeploymentManagerReferencesInDryRun(t *testing.T) {
 	s.DryRun = true
 	s.DryRunReader = s.Client
 	s.Client = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("tedge", "latest")}}),
-	}}}))
+	}}}}))
 	r := dmResults(s)["fleet@1.0"]
 	assert.Equal(t, ActionPlanned, r.Action, r.Err)
 	assert.Equal(t, "create published (becomes the active version); software tedge 1.6.0", r.Detail)
@@ -830,7 +830,7 @@ func TestValidateModuleRefs(t *testing.T) {
 	module := func(payload map[string]any) []map[string]any {
 		return []map[string]any{{"selectionCriteria": []any{}, "payload": payload}}
 	}
-	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: AdditiveList(
 			DeploymentVersionSpec{Version: "ok", Modules: module(map[string]any{
@@ -856,7 +856,7 @@ func TestValidateModuleRefs(t *testing.T) {
 				"configuration": []any{map[string]any{"name": "cfg", "versionSelector": "latest"}},
 			})},
 		),
-	}}})
+	}}}})
 	joined := strings.Join(errs, "\n")
 	assert.NotContains(t, joined, "versions[0]")
 	for _, want := range []string{
@@ -878,14 +878,14 @@ func TestSyncDeploymentManagerExactVersionReference(t *testing.T) {
 	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
 	spec := DeploymentSpec{Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("tedge", "1.5.0")}})}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	r := dmResults(s)["fleet@1.0"]
 	require.Equal(t, ActionCreated, r.Action, r.Err)
 	assert.Contains(t, r.Detail, "software tedge 1.5.0")
 
 	// A pinned version is not newer when the repository is
 	s.Results = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Equal(t, "", dmResults(s)["fleet@1.0"].Detail)
 }
 
@@ -901,7 +901,7 @@ func TestGateConfigurationDurations(t *testing.T) {
 		assert.Equal(t, want, got, value)
 	}
 
-	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{
 		{Key: "a", Name: "x", GateController: "stepped", GateConfiguration: map[string]any{"steps": []any{
 			map[string]any{"id": "s", "threshold": 10, "preconditions": []any{
 				map[string]any{"type": "minTimeInStep", "value": "5m"},
@@ -912,7 +912,7 @@ func TestGateConfigurationDurations(t *testing.T) {
 		{Key: "b", Name: "x", GateController: "custom", GateConfiguration: map[string]any{"steps": []any{
 			map[string]any{"id": "s", "preconditions": []any{map[string]any{"type": "minTimeInStep", "value": "5m"}}},
 		}}},
-	}})
+	}}})
 	joined := strings.Join(errs, "\n")
 	assert.Contains(t, joined, `deployments[0].gateConfiguration.steps[0].preconditions[1].value: "five minutes" must be an ISO 8601 duration`)
 	assert.Contains(t, joined, "deployments[1].gateConfiguration.steps[0].preconditions[0].value: a duration such as 5m needs gateController stepped")
@@ -924,14 +924,14 @@ func TestSyncDeploymentManagerDurationsAreIdempotent(t *testing.T) {
 	spec := DeploymentSpec{Key: "fleet", Name: "Fleet", GateController: "stepped", GateConfiguration: map[string]any{"steps": []any{
 		map[string]any{"id": "canary", "threshold": "30%", "preconditions": []any{map[string]any{"type": "minTimeInStep", "value": "5m"}}},
 	}}}
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	stored := f.deployments["fleet"]["gateConfiguration"].(map[string]any)["steps"].([]any)[0].(map[string]any)
 	assert.Equal(t, "PT5M", stored["preconditions"].([]any)[0].(map[string]any)["value"])
 	assert.Equal(t, float64(3000), stored["threshold"])
 
 	s.Results = nil
 	f.writes = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{spec}}}))
 	assert.Empty(t, f.writes)
 }
 
@@ -941,12 +941,94 @@ func TestSyncDeploymentManagerUnresolvedReferencesInDryRun(t *testing.T) {
 	s.DryRun = true
 	s.DryRunReader = s.Client
 	s.Client = nil
-	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
 		Key: "fleet", Name: "Fleet", GateController: "stepped",
 		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("synced-later", "latest")}}),
-	}}}))
+	}}}}))
 	r := dmResults(s)["fleet@1.0"]
 	assert.Equal(t, ActionPlanned, r.Action, r.Err)
 	assert.Contains(t, r.Detail, "repository references are resolved when the manifest is applied")
 	assert.Contains(t, r.Detail, "software synced-later")
+}
+
+func TestSyncDeploymentManagerExactDeployments(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "kept", "name": "Kept", "gateController": "stepped"})
+	f.addDeployment(map[string]any{"key": "unlisted", "name": "Unlisted", "gateController": "stepped"})
+	f.addState("unlisted", map[string]any{"version": "1.0", "status": targetStatePublished, "modules": []any{}})
+
+	// Additive (the default): the unlisted deployment is kept
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{
+		Deployments: AdditiveList(DeploymentSpec{Key: "kept", Name: "Kept", GateController: "stepped"}),
+	}))
+	assert.Contains(t, f.deployments, "unlisted")
+
+	// Dry run of mode exact plans the delete
+	s.Results = nil
+	s.DryRun, s.DryRunReader = true, s.Client
+	exact := &DeploymentManagerSpec{Deployments: ExactList(
+		DeploymentSpec{Key: "kept", Name: "Kept", GateController: "stepped"},
+		DeploymentSpec{Key: "new", Name: "New", GateController: "stepped"},
+	)}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), exact))
+	r := dmResults(s)["unlisted"]
+	assert.Equal(t, ActionPlanned, r.Action)
+	assert.Equal(t, "not listed, mode exact: delete (with all its versions)", r.Detail)
+	assert.Empty(t, f.writes)
+
+	// Mode exact deletes it, after the listed deployments are synced
+	s.Results = nil
+	s.DryRun, s.DryRunReader = false, nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), exact))
+	results := dmResults(s)
+	assert.Equal(t, ActionUnchanged, results["kept"].Action, results["kept"].Err)
+	assert.Equal(t, ActionCreated, results["new"].Action, results["new"].Err)
+	assert.Equal(t, ActionDeleted, results["unlisted"].Action, results["unlisted"].Err)
+	assert.Equal(t, "not listed, mode exact", results["unlisted"].Detail)
+	assert.Equal(t, []string{"POST ", "DELETE /unlisted"}, f.writes)
+	assert.NotContains(t, f.deployments, "unlisted")
+
+	// An empty exact list deletes every deployment
+	s.Results = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ExactList[DeploymentSpec]()}))
+	assert.Empty(t, f.deployments)
+}
+
+func TestDeploymentManagerExactYAMLAndMerge(t *testing.T) {
+	var m Manifest
+	require.NoError(t, yaml.Unmarshal([]byte(`
+deploymentManager:
+  deployments:
+    mode: exact
+    items:
+      - {key: fleet, name: Fleet, gateController: stepped}
+      - {key: fleet, name: Again, gateController: stepped}
+      - {key: other}
+`), &m))
+	assert.True(t, m.DeploymentManager.Deployments.Exact())
+	assert.True(t, m.DeploymentManager.active())
+	joined := strings.Join(validateDeploymentManager(m.DeploymentManager), "\n")
+	assert.Contains(t, joined, `deploymentManager.deployments.items[1]: duplicate deployment key "fleet"`)
+	assert.Contains(t, joined, "deploymentManager.deployments.items[2]: name is required")
+
+	bad := &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Mode: "replace"}}
+	assert.Contains(t, strings.Join(validateDeploymentManager(bad), "\n"), `deploymentManager.deployments.mode: unknown mode "replace"`)
+
+	// An include keeps the mode of the later file when it sets one
+	base := &DeploymentManagerSpec{Deployments: ExactList(DeploymentSpec{Key: "a"})}
+	over := &DeploymentManagerSpec{Deployments: AdditiveList(DeploymentSpec{Key: "b"})}
+	merged := mergeDeploymentManager(base, over)
+	assert.True(t, merged.Deployments.Exact())
+	assert.Equal(t, 2, merged.Deployments.Len())
+
+	// An empty exact list is something to sync; an empty plain list is not
+	assert.True(t, (&DeploymentManagerSpec{Deployments: ExactList[DeploymentSpec]()}).active())
+	assert.False(t, (&DeploymentManagerSpec{}).active())
+}
+
+func TestDeploymentManagerEmptyExactWarning(t *testing.T) {
+	m := &Manifest{DeploymentManager: &DeploymentManagerSpec{Deployments: ExactList[DeploymentSpec]()}}
+	assert.Contains(t, strings.Join(m.UserWarnings(), "\n"), "deploymentManager.deployments: mode exact without items deletes every deployment")
+	m.DeploymentManager.Deployments = ExactList(DeploymentSpec{Key: "fleet"})
+	assert.Empty(t, m.UserWarnings())
 }

@@ -954,6 +954,9 @@ func (m *Manifest) UserWarnings() []string {
 				"globalRoles[%d].permissions: mode exact without items removes all permissions of %q", i, role.Name))
 		}
 	}
+	if dm := m.DeploymentManager; dm != nil && dm.Deployments.Exact() && dm.Deployments.Len() == 0 {
+		warnings = append(warnings, "deploymentManager.deployments: mode exact without items deletes every deployment of the Deployment Manager with all its versions")
+	}
 	return warnings
 }
 

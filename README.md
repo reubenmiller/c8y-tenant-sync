@@ -973,11 +973,13 @@ With `mode: exact`, removing an item from the manifest removes it from the tenan
 | `users[].inventoryRoles` | the user's inventory roles and assignments which are not listed | refused for the user running the sync |
 | `applications[].extensions` | the installed extensions which are not listed | kept when a listed extension can't be resolved |
 | `tenants[].applications` | the subscriptions of the tenant which are not listed | applications owned by the tenant itself, and the credentials application of the [targets](#target-tenants) section |
+| `deploymentManager.deployments` | the deployments which are not listed, with all their versions | |
+| `deploymentManager.deployments[].versions` | the versions of the deployment which are not listed | the active version |
 
 `digitalTwin` has the same `mode` field on the section itself, limited to the definitions tagged `managedBy` (see [Digital Twin Manager definitions](#digital-twin-manager-definitions)).
 
 - **Errors name the form**: an item is `globalRoles[0].permissions[1]` in a plain list and `globalRoles[0].permissions.items[1]` in the object.
-- **`validate` warns** about an exact list without items, since it removes everything (all permissions of a role, all global roles or inventory roles of a user).
+- **`validate` warns** about an exact list without items, since it removes everything (all permissions of a role, all global roles or inventory roles of a user, all deployments).
 - **Dry run**: `--dry` lists what would be removed, marked `not listed, mode exact`. Without an active session it says that unlisted items are removed.
 - **Includes**: the items of all files are merged by key (the later file wins), and `mode` comes from the last file which sets one. A plain list sets no mode, so it adds items to a base file with `mode: exact` without switching exact mode off.
 - **Exports** write plain lists (additive), so applying an export to the same tenant changes nothing.
@@ -2404,7 +2406,7 @@ deviceProfiles:
 > [!WARNING]
 > The Deployment Manager is in **private preview**. It is not generally available, so it only works in tenants which are subscribed to the `deployment-admin-api` microservice, and its API may still change. This section may change with it. Every run which uses the section prints a note saying so.
 
-The `deploymentManager` section manages the deployments of the Deployment Manager: gated rollouts of firmware, software and configuration to the devices which poll a deployment. A deployment (a rollout profile) is matched by its `key`, and its versions (the API calls them target states) by `version`. Deployments which are not listed are never changed.
+The `deploymentManager` section manages the deployments of the Deployment Manager: gated rollouts of firmware, software and configuration to the devices which poll a deployment. A deployment (a rollout profile) is matched by its `key`, and its versions (the API calls them target states) by `version`. Like the other [additive and exact lists](#additive-and-exact-lists), `deployments` is a plain list (deployments which are not listed are never changed) or `{mode: exact, items: [...]}`, which also deletes the deployments which are not listed.
 
 ```yaml
 deploymentManager:
@@ -2454,7 +2456,7 @@ deploymentManager:
   - A published version is immutable and is never resolved again: it keeps what it was published with. When a selector now picks another version, the run says so (`software tedge: 1.7.0 is selected now (published with 1.6.0): add a new version to roll it out`) without changing or failing anything.
   - The section runs after the software, firmware and configuration sections, so versions can reference items the same manifest syncs.
 - **`activeVersion`** is applied once the versions are created and updated, and before any version is deleted: a draft is published, and a published version is activated again (a rollback). So a run can roll back and delete the version it rolled back from. Publishing and activating reset the rollout clock.
-- **Deleting**: a version with `state: absent` is deleted, except the active version, which fails until another version is active. `versions: {mode: exact, items: [...]}` also deletes the versions which are not listed, but keeps the active one. A deployment with `state: absent` is deleted with all its versions. An absent entry may keep its other fields: they are ignored.
+- **Deleting**: a version with `state: absent` is deleted, except the active version, which fails until another version is active. `versions: {mode: exact, items: [...]}` also deletes the versions which are not listed, but keeps the active one. A deployment with `state: absent` is deleted with all its versions, and so is every deployment which is not listed when `deployments` has `mode: exact` (also one created in the UI or by another tool; an empty exact list deletes them all). The listed deployments are synced first. An absent entry may keep its other fields: they are ignored.
 - The section runs after the repository sections and the device profiles, so modules can use items which the same manifest synced. The service user of [target tenants](#target-tenants) gets the `ROLE_DEPLOYMENT_DEPLOYMENTS_READ` and `ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN` roles.
 - When the API can not be reached (the tenant is not subscribed to `deployment-admin-api`, or the user lacks the roles), every deployment fails with a hint and the other sections still run.
 

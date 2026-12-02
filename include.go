@@ -797,6 +797,6 @@ func mergeDeploymentManager(base, over *DeploymentManagerSpec) *DeploymentManage
 		return base
 	}
 	return &DeploymentManagerSpec{
-		Deployments: mergeByKey(base.Deployments, over.Deployments, func(d DeploymentSpec) string { return d.Key }),
+		Deployments: mergeManagedList(base.Deployments, over.Deployments, func(d DeploymentSpec) string { return d.Key }),
 	}
 }

@@ -480,11 +480,8 @@
     "DeploymentManagerSpec": {
       "properties": {
         "deployments": {
-          "items": {
-            "$ref": "#/$defs/DeploymentSpec"
-          },
-          "type": "array",
-          "description": "Deployments (rollout profiles) to create/update or delete with state absent (matched by key; deployments which are not listed are never changed) with their versions"
+          "$ref": "#/$defs/ManagedListOfDeploymentSpec",
+          "description": "Deployments (rollout profiles) with their versions, matched by key. A list (additive: deployments which are not listed are never changed and only deployments with state absent are deleted) or {mode: exact, items: [...]}: the deployments which are not listed are deleted too, with all their versions (an empty list deletes every deployment)"
         }
       },
       "additionalProperties": false,
@@ -1520,6 +1517,39 @@
             "items": {
               "items": {
                 "$ref": "#/$defs/ApplicationExtensionSpec"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
+    },
+    "ManagedListOfDeploymentSpec": {
+      "oneOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/DeploymentSpec"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/DeploymentSpec"
               },
               "type": "array",
               "description": "The items"

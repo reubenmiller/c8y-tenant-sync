@@ -158,6 +158,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file) |
 | `export` | Create a manifest from the current state of the tenant (`--output-file file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
 | `bundle [path] --output-file file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
+| `import msd` | Create a manifest from a microservice-deployer configuration (`--env-file file`, or the environment), see [Importing a microservice-deployer configuration](#importing-a-microservice-deployer-configuration) |
 
 ### Run flags
 
@@ -2575,6 +2576,66 @@ The microservice-deployer's "Undelivered" summary is replaced by:
 - the `❌ Failures:` list at the end of the console output, one line per failed item with its section and error,
 - the failed items in `results` of the JSON report (`summary.counts.failed` counts them),
 - the table of changed and failed items in the Markdown report, which GitHub Actions shows in the step summary.
+
+#### Importing a microservice-deployer configuration
+
+`import msd` writes a manifest from the variables of a microservice-deployer configuration, so existing Helm charts don't have to be converted by hand. It reads an env file (as `docker run --env-file` does), or the same variables from the environment when no `--env-file` is given:
+
+```bash
+c8y tenant-sync import msd --env-file credentials.env --output-file tenant.yaml
+c8y tenant-sync run tenant.yaml --dry
+```
+
+| Variable | In the manifest |
+|----------|-----------------|
+| `MICROSERVICE_URLS_STRING`, `APP_URLS_STRING`, `UI_PLUGINS_URLS_STRING` | `microservices`, `applications` and `extensions`, named like the microservice-deployer names microservices: the filename without its extension and version (`oee-bundle-1.2.0.zip` is `oee-bundle`) |
+| `RESOURCE_BASE_URL` | The source of each entry, relative to it: an http(s) server becomes the [named source](#http-sources) `resources`, a `https://api.github.com/repos/<owner>/<repo>/releases/latest` URL a GitHub source with the `*.zip` assets of the latest release, and a `file:///localfs/` file a local `path` (relative to the manifest) |
+| `RESOURCE_USER`, `RESOURCE_PASSWORD` | `username: ${RESOURCE_USER}` and `passwordFrom: {env: RESOURCE_PASSWORD}` of the `resources` source: the credentials are not written to the manifest, so set both variables for the run |
+| `UI_PLUGINS_TAGS`, `UI_PLUGINS_ROLLING_TAGS` | `extensions[].tags`: the tags of both lists (`latest` when `UI_PLUGINS_TAGS` doesn't name the extension). Every tag is moved to the version of the source, see [Rolling tags and rollbacks](#rolling-tags-and-rollbacks) |
+| `UI_PLUGINS_AVAILABILITY` | `extensions[].availability` |
+| `UI_PLUGINS_NO_WEBSDK_STABLE_TAG` | `extensions[].webSdkStableTag` (true unless the variable is `true`) |
+| `UI_PLUGINS_INSTALLS` | `applications[].extensions`. An application which isn't in `APP_URLS_STRING` gets an entry without a source |
+| `MANIFEST_OVERRIDES` | The [manifest overrides](#manifest-overrides) and the `key` of the microservices. A `name` renames the entry, with `renamedFrom` for a web application, and gets the key `<name>-key` as in the microservice-deployer. A list becomes [variants](#several-variants-of-one-microservice) with the same source, each renamed variant with its own `contextPath`. For web applications `name`, `key`, `contextPath` and `description` |
+
+```sh
+# credentials.env
+RESOURCE_BASE_URL=https://artifacts.example.com/c8y/
+RESOURCE_USER=ci
+RESOURCE_PASSWORD=...
+MICROSERVICE_URLS_STRING=sag/oee/10.17.0.0.40/kubernetes-images/oee-bundle.zip
+MANIFEST_OVERRIDES={"oee-bundle": {"resources": {"memory": "4Gi"}}}
+```
+
+becomes:
+
+```yaml
+microservices:
+  - name: oee-bundle
+    source:
+      http:
+        from: resources
+        path: sag/oee/10.17.0.0.40/kubernetes-images/oee-bundle.zip
+        version: 10.17.0.0.40
+    manifest:
+      resources:
+        memory: 4Gi
+sources:
+  resources:
+    http:
+      baseUrl: https://artifacts.example.com/c8y/
+      username: ${RESOURCE_USER}
+      passwordFrom:
+        env: RESOURCE_PASSWORD
+```
+
+The microservice-deployer reads names and versions from the `cumulocity.json` of the downloaded zips, while the import downloads nothing. Everything which needs a review is printed as a warning and listed at the top of the manifest:
+
+- **Names.** Web applications and extensions are named after their files too, so check them against the `name` in their `cumulocity.json`. A GitHub source is named after the repository.
+- **Versions.** When a filename has no version, the version is taken from a folder named like a version (`10.17.0.0.40` above). Without either, set `version` on the http source, otherwise an existing binary is only replaced with `--force`.
+- **`SKIP_SUBSCRIPTION=true`** has no equivalent: every microservice with a source is subscribed to the target tenant.
+- **Other variables** are reported with what replaces them: `RETRY_NUMBER` and `C8Y_SETTINGS_DEFAULTS_TIMEOUT` (`--retries` and `--timeout`), `WAITING_TIME` (`--wait`), `FORCE_UPLOAD` (`--force`) and the deprecated key mappings (`key`). The tenant (`HOST_NAME`, `USERNAME`, `PASSWORD`) comes from the go-c8y-cli session and is not imported.
+
+The manifest is validated before it is written, and `--force` overwrites an existing `--output-file`.
 
 ## Architecture
 

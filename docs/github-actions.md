@@ -27,7 +27,7 @@ jobs:
           showTenant: false
           extensions: |
             reubenmiller/c8y-tenant-sync@v0.11.1
-      - run: c8y tenant-sync run -f tenant.yaml
+      - run: c8y tenant-sync run tenant.yaml
         env:
           C8Y_HOST: ${{ vars.C8Y_HOST }}
           C8Y_USER: ${{ secrets.C8Y_USER }}
@@ -114,15 +114,15 @@ jobs:
 
       - name: Preview changes
         if: github.event_name == 'pull_request'
-        run: c8y tenant-sync run -f tenants/${{ matrix.tenant }}.yaml --dry --report report.json
+        run: c8y tenant-sync run tenants/${{ matrix.tenant }}.yaml --dry --report report.json
 
       - name: Check for drift
         if: github.event_name == 'schedule'
-        run: c8y tenant-sync run -f tenants/${{ matrix.tenant }}.yaml --dry --fail-on-change --report report.json
+        run: c8y tenant-sync run tenants/${{ matrix.tenant }}.yaml --dry --fail-on-change --report report.json
 
       - name: Apply
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        run: c8y tenant-sync run -f tenants/${{ matrix.tenant }}.yaml --report report.json
+        run: c8y tenant-sync run tenants/${{ matrix.tenant }}.yaml --report report.json
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -148,7 +148,7 @@ A manifest encrypted with [SOPS](sops.md) needs the `sops` executable and the pr
         run: |
           sudo curl -fsSL -o /usr/local/bin/sops https://github.com/getsops/sops/releases/download/v3.9.4/sops-v3.9.4.linux.amd64
           sudo chmod +x /usr/local/bin/sops
-      - run: c8y tenant-sync run -f tenants/${{ matrix.tenant }}.yaml --secrets-encryption sops
+      - run: c8y tenant-sync run tenants/${{ matrix.tenant }}.yaml --secrets-encryption sops
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
 ```
@@ -165,7 +165,7 @@ The tenant-sync binary also runs on its own with the same `C8Y_*` variables. Dow
       - uses: actions/setup-go@v6
         with:
           go-version: stable
-      - run: go run github.com/reubenmiller/c8y-tenant-sync@v0.11.1 run -f tenant.yaml
+      - run: go run github.com/reubenmiller/c8y-tenant-sync@v0.11.1 run tenant.yaml
         env:
           C8Y_HOST: ${{ vars.C8Y_HOST }}
           C8Y_USER: ${{ secrets.C8Y_USER }}

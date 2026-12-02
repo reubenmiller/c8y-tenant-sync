@@ -74,6 +74,10 @@ type Manifest struct {
 	// source.http.from
 	Sources map[string]NamedSourceSpec `yaml:"sources" json:"sources,omitempty" jsonschema:"description=Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"`
 
+	// Requests configures the retries and the timeout of the HTTP requests
+	// (overridden by --retries and --timeout)
+	Requests *RequestsSpec `yaml:"requests" json:"requests,omitempty" jsonschema:"description=Retries and timeout of the HTTP requests of a run: downloads and platform requests (the --retries and --timeout flags override them). The requests section of a later file replaces the one of an earlier file"`
+
 	// IncludedFiles are the files merged via include, relative to the
 	// manifest directory where possible (set by LoadManifestWith)
 	IncludedFiles []string `yaml:"-" json:"-"`
@@ -463,6 +467,10 @@ type MicroserviceSpec struct {
 	// source. The binary is also uploaded again at the same version when the
 	// stored manifest differs from the shipped manifest plus the overrides.
 	Manifest *MicroserviceManifestSpec `yaml:"manifest" json:"manifest,omitempty" jsonschema:"description=Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides, so removing an override reverts it; an empty object reverts every override"`
+
+	// KeepBinaries limits the number of binaries (versions) kept by a
+	// microservice with a source
+	KeepBinaries int `yaml:"keepBinaries" json:"keepBinaries,omitempty" jsonschema:"description=With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run\\, but the active binary is always kept. 0 or omitted keeps all binaries,minimum=0,example=3"`
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -480,8 +488,13 @@ type ExtensionSpec struct {
 	// cumulocity.json)
 	Source Source `yaml:"source" json:"source" jsonschema:"description=Where the extension archive (zip with a cumulocity.json) comes from; must resolve to a single file. The version is read from the archive filename (e.g. my-plugin-1.2.0.zip) or the GitHub release tag without downloading, otherwise from the cumulocity.json"`
 
-	// Tags are set on a newly uploaded version (defaults to latest)
-	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"`
+	// Tags are carried by the version of the source on every run (defaults
+	// to latest): they are moved to it from other versions
+	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags which the version of the source carries (defaults to [latest]; an empty list manages no tags). Kept in sync on every run\\, also when the version is already uploaded: a tag on another version is moved to the version of the source\\, so pinning the source to an older release moves the tags back to it"`
+
+	// WebSdkStableTag adds the tag <web SDK major>-stable (e.g. 1018-stable)
+	// from the webSdkVersion in the cumulocity.json of the version
+	WebSdkStableTag bool `yaml:"webSdkStableTag" json:"webSdkStableTag,omitempty" jsonschema:"description=Also tag the version of the source with <major>-stable\\, from the webSdkVersion in its cumulocity.json (e.g. 1018.0.42 gives 1018-stable)\\, moved like the other tags"`
 
 	// Availability of the extension, set when it is created and kept in
 	// sync afterwards (left as it is when empty)
@@ -1856,6 +1869,9 @@ func (m *Manifest) validateMerged() error {
 		if ms.Manifest != nil && ms.Source == nil {
 			errs = append(errs, fmt.Sprintf("microservices %q: manifest overrides require a source (they are applied to the uploaded zip)", ms.Name))
 		}
+		if ms.KeepBinaries > 0 && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: keepBinaries requires a source", ms.Name))
+		}
 	}
 	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
@@ -1884,6 +1900,7 @@ func (m *Manifest) Validate() error {
 
 	errs = append(errs, validateChildTenants(m.Tenants)...)
 	errs = append(errs, validateNamedSources(m.Sources)...)
+	errs = append(errs, validateRequests(m.Requests)...)
 
 	if m.CertificateAuthority != nil && m.CertificateAuthority.Enabled == nil {
 		errs = append(errs, "certificateAuthority.enabled is required")
@@ -1969,6 +1986,9 @@ func (m *Manifest) Validate() error {
 				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
 			}
 		}
+		if ms.KeepBinaries < 0 {
+			errs = append(errs, fmt.Sprintf("microservices[%d]: keepBinaries must not be negative", i))
+		}
 	}
 	extensionNames := map[string]bool{}
 	for i, ext := range m.Extensions {
@@ -1980,6 +2000,16 @@ func (m *Manifest) Validate() error {
 		extensionNames[ext.Name] = true
 		if err := ext.Source.Validate(); err != nil {
 			errs = append(errs, fmt.Sprintf("extensions[%d]: %v", i, err))
+		}
+		seenTags := map[string]bool{}
+		for _, tag := range ext.Tags {
+			switch {
+			case strings.TrimSpace(tag) == "":
+				errs = append(errs, fmt.Sprintf("extensions[%d]: tags must not be empty", i))
+			case seenTags[tag]:
+				errs = append(errs, fmt.Sprintf("extensions[%d]: duplicate tag %q", i, tag))
+			}
+			seenTags[tag] = true
 		}
 		switch ext.Availability {
 		case "", ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket:

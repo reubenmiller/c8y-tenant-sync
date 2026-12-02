@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -41,6 +43,16 @@ func fakeExtensionTenant(t *testing.T, apps ...map[string]any) *fakeC8y {
 		// module <contextPath>Module
 		versions, _ := app["applicationVersions"].([]map[string]any)
 		for _, v := range versions {
+			v := v
+			// Like the platform, the tags of a version are replaced
+			f.Handle("PUT /application/applications/"+app["id"].(string)+"/versions/"+v["version"].(string), func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					Tags []string `json:"tags"`
+				}
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				v["tags"] = body.Tags
+				writeJSON(w, http.StatusOK, v)
+			})
 			contextPath := app["contextPath"].(string)
 			f.JSON("GET /apps/"+contextPath+"@"+v["version"].(string)+"/cumulocity.json", http.StatusOK, map[string]any{
 				"name": app["name"], "contextPath": contextPath, "version": v["version"], "isPackage": true,
@@ -49,6 +61,28 @@ func fakeExtensionTenant(t *testing.T, apps ...map[string]any) *fakeC8y {
 		}
 	}
 	return f
+}
+
+// fakeVersionUpload accepts the upload of a version of the extension. Like
+// the platform, the uploaded version takes the latest tag over; the other
+// tags are left on the other versions.
+func fakeVersionUpload(t *testing.T, f *fakeC8y, ext map[string]any, version string, tags ...string) {
+	id := ext["id"].(string)
+	f.Handle("POST /application/applications/"+id+"/versions", func(w http.ResponseWriter, r *http.Request) {
+		versions := ext["applicationVersions"].([]map[string]any)
+		if slices.Contains(tags, "latest") {
+			for _, v := range versions {
+				v["tags"] = slices.DeleteFunc(slices.Clone(v["tags"].([]string)), func(t string) bool { return t == "latest" })
+			}
+		}
+		uploaded := extVersion(version, tags...)
+		ext["applicationVersions"] = append(versions, uploaded)
+		writeJSON(w, http.StatusCreated, uploaded)
+	})
+	f.Handle("PUT /application/applications/"+id+"/versions/"+version, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the tags of the uploaded version %s are set by the upload", version)
+		writeJSON(w, http.StatusOK, map[string]any{})
+	})
 }
 
 // extension is an uploaded extension with an active version. Like the
@@ -228,7 +262,7 @@ func TestExtensionAvailabilityIsChangedWithANewVersion(t *testing.T) {
 	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.0.0", "latest"))
 	ext["availability"] = "SHARED"
 	f := fakeExtensionTenant(t, ext)
-	f.JSON("POST /application/applications/77/versions", http.StatusCreated, extVersion("1.2.0", "latest"))
+	fakeVersionUpload(t, f, ext, "1.2.0", "latest")
 	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
 	s := newFakeSyncer(t, f)
 
@@ -290,7 +324,7 @@ func TestExtensionAvailabilityDryRun(t *testing.T) {
 
 	r := resultFor(t, s, SectionExtensions)
 	assert.Equal(t, ActionPlanned, r.Action)
-	assert.Equal(t, "create if missing, upload the source version if it is not on the extension yet, availability SHARED", r.Detail)
+	assert.Equal(t, "create if missing, upload the source version if it is not on the extension yet, move the tags latest to it, availability SHARED", r.Detail)
 }
 
 func TestExtensionAvailabilityValidation(t *testing.T) {
@@ -643,4 +677,217 @@ func TestClonedApplicationFollowsLatestUploadedInTheSameRun(t *testing.T) {
 	remotes := puts[0].Body["config"].(map[string]any)["remotes"].(map[string]any)
 	assert.Equal(t, []any{"my-widgetModule"}, remotes["my-widget@1.2.0"])
 	assert.NotContains(t, remotes, "my-widget@1.0.0")
+}
+
+// versionTagPuts returns the tag changes of the versions of an extension in
+// the order they were made, as "version: tags"
+func versionTagPuts(f *fakeC8y, id string) []string {
+	var out []string
+	for _, r := range f.Requests(http.MethodPut, "/application/applications/"+id+"/versions/") {
+		tags := []string{}
+		for _, t := range r.Body["tags"].([]any) {
+			tags = append(tags, t.(string))
+		}
+		out = append(out, filepath.Base(r.Path)+": "+strings.Join(tags, ","))
+	}
+	return out
+}
+
+// Pinning the source to an older version which is still on the extension
+// moves the tags back to it, without uploading anything
+func TestExtensionTagsMoveBackToAPinnedVersion(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123",
+		extVersion("1.1.0", "keep"), extVersion("1.2.0", "latest", "stable", "other"))
+	ext["activeVersionId"] = "bin-1.2.0"
+	f := fakeExtensionTenant(t, ext)
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+	spec := ExtensionSpec{Name: "my-widget-plugin", Tags: []string{"latest", "stable"}, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.1.0")}}
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{spec}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "version 1.1.0 already uploaded; tags latest, stable added; tags latest, stable removed from 1.2.0; activated version 1.1.0", r.Detail)
+	// latest is added before it is taken off the other version, and tags
+	// which are not managed are kept
+	assert.Equal(t, []string{"1.1.0: keep,latest,stable", "1.2.0: other"}, versionTagPuts(f, "77"))
+	activations := putsWith(f, "77", "activeVersionId")
+	require.Len(t, activations, 1)
+	assert.Equal(t, "bin-1.1.0", activations[0].Body["activeVersionId"])
+	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications"), "nothing is uploaded")
+
+	// The next run finds the tags in place
+	s.Results, s.extensionsDone = nil, nil
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{spec}))
+	r = resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUnchanged, r.Action, r.Err)
+	assert.Len(t, versionTagPuts(f, "77"), 2, "the tags are not changed again")
+}
+
+// A tag other than latest is taken off the other version first, so no two
+// versions hold it, and the active version is left as it is
+func TestExtensionTagsAreRealignedWhenTheVersionIsUploaded(t *testing.T) {
+	f := fakeExtensionTenant(t, extension("77", "my-widget-plugin", "my-widget", "t123",
+		extVersion("1.0.0", "stable"), extVersion("1.2.0", "latest")))
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Tags: []string{"stable"}, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "version 1.2.0 already uploaded; tags stable added; tags stable removed from 1.0.0", r.Detail)
+	assert.Equal(t, []string{"1.0.0: ", "1.2.0: latest,stable"}, versionTagPuts(f, "77"))
+	assert.Empty(t, putsWith(f, "77", "activeVersionId"), "latest did not move")
+}
+
+func TestExtensionTagsInPlaceAreUnchanged(t *testing.T) {
+	f := fakeExtensionTenant(t, extension("77", "my-widget-plugin", "my-widget", "t123",
+		extVersion("1.0.0", "old"), extVersion("1.2.0", "latest", "stable")))
+	s := newFakeSyncer(t, f)
+
+	for _, tags := range [][]string{nil, {"latest", "stable"}, {}} {
+		s.Results, s.extensionsDone = nil, nil
+		require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+			{Name: "my-widget-plugin", Tags: tags, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+		}))
+		r := resultFor(t, s, SectionExtensions)
+		assert.Equal(t, ActionUnchanged, r.Action, r.Err)
+		assert.Equal(t, "version 1.2.0 already uploaded", r.Detail)
+	}
+	assert.Empty(t, versionTagPuts(f, "77"))
+}
+
+// A new version takes the rolling tags over from the previous one
+func TestExtensionNewVersionTakesTheTagsOver(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.0.0", "latest", "stable", "keep"))
+	f := fakeExtensionTenant(t, ext)
+	fakeVersionUpload(t, f, ext, "1.2.0", "latest", "stable")
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Tags: []string{"latest", "stable"}, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "uploaded version 1.2.0 (my-widget-plugin-1.2.0.zip); tags stable removed from 1.0.0", r.Detail)
+	uploads := f.Requests(http.MethodPost, "/application/applications/77/versions")
+	require.Len(t, uploads, 1)
+	assert.Contains(t, string(uploads[0].RawBody), `"tags":["latest","stable"]`)
+	assert.Equal(t, []string{"1.0.0: keep"}, versionTagPuts(f, "77"))
+	assert.Len(t, putsWith(f, "77", "activeVersionId"), 1)
+}
+
+func TestExtensionTagFailureIsReported(t *testing.T) {
+	f := fakeExtensionTenant(t, extension("77", "my-widget-plugin", "my-widget", "t123",
+		extVersion("1.0.0", "stable"), extVersion("1.2.0", "latest")))
+	f.JSON("PUT /application/applications/77/versions/1.0.0", http.StatusForbidden, map[string]any{"error": "security/Forbidden", "message": "access denied"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Tags: []string{"stable"}, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "remove the tags stable from version 1.0.0")
+	assert.Equal(t, []string{"1.0.0: "}, versionTagPuts(f, "77"), "stable is not added while another version holds it")
+}
+
+func webSdkWidgetZip(t *testing.T, v, webSdkVersion string) string {
+	return writeExtensionZip(t, "my-widget-plugin-"+v+".zip", map[string]any{
+		"name": "my-widget-plugin", "contextPath": "my-widget", "version": v,
+		"isPackage": true, "package": "plugin", "webSdkVersion": webSdkVersion,
+	})
+}
+
+func TestExtensionWebSdkStableTagOnUpload(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.0.0", "latest", "1018-stable"))
+	f := fakeExtensionTenant(t, ext)
+	fakeVersionUpload(t, f, ext, "1.2.0", "latest", "1020-stable")
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", WebSdkStableTag: true, Source: Source{Path: webSdkWidgetZip(t, "1.2.0", "1020.4.1")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "uploaded version 1.2.0 (my-widget-plugin-1.2.0.zip)", r.Detail)
+	uploads := f.Requests(http.MethodPost, "/application/applications/77/versions")
+	require.Len(t, uploads, 1)
+	assert.Contains(t, string(uploads[0].RawBody), `"tags":["latest","1020-stable"]`)
+	assert.Empty(t, versionTagPuts(f, "77"), "the tag of another release line is kept")
+}
+
+func TestExtensionWebSdkStableTagOfAnUploadedVersion(t *testing.T) {
+	f := fakeExtensionTenant(t, extension("77", "my-widget-plugin", "my-widget", "t123",
+		extVersion("1.0.0", "1018-stable"), extVersion("1.1.0", "latest")))
+	f.JSON("GET /apps/my-widget@1.1.0/cumulocity.json", http.StatusOK, map[string]any{"webSdkVersion": "1018.0.7"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", WebSdkStableTag: true, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.1.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "version 1.1.0 already uploaded; tags 1018-stable added; tags 1018-stable removed from 1.0.0", r.Detail)
+	assert.Equal(t, []string{"1.0.0: ", "1.1.0: latest,1018-stable"}, versionTagPuts(f, "77"))
+}
+
+func TestExtensionWebSdkStableTagWithoutWebSdkVersionFails(t *testing.T) {
+	f := fakeExtensionTenant(t, extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.1.0", "latest")))
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", WebSdkStableTag: true, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.1.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "webSdkStableTag is set, but the cumulocity.json has no webSdkVersion")
+	assert.Empty(t, versionTagPuts(f, "77"))
+}
+
+func TestWebSdkStableTag(t *testing.T) {
+	for input, want := range map[string]string{
+		"1018.0.42":   "1018-stable",
+		"^1020.4.1":   "1020-stable",
+		"v1021":       "1021-stable",
+		"1018.0.0-rc": "1018-stable",
+	} {
+		got, err := webSdkStableTag(input)
+		assert.NoError(t, err, input)
+		assert.Equal(t, want, got, input)
+	}
+	for _, input := range []string{"", "next", "x.1.2"} {
+		_, err := webSdkStableTag(input)
+		assert.Error(t, err, input)
+	}
+}
+
+func TestExtensionTagsDryRun(t *testing.T) {
+	s := &Syncer{DryRun: true}
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "a", Tags: []string{"latest", "stable"}, WebSdkStableTag: true},
+		{Name: "b", Tags: []string{}},
+	}))
+	results := resultsByItem(s)
+	assert.Equal(t, "create if missing, upload the source version if it is not on the extension yet, move the tags latest, stable, <web SDK major>-stable to it", results["a"].Detail)
+	assert.Equal(t, "create if missing, upload the source version if it is not on the extension yet", results["b"].Detail)
+}
+
+func TestExtensionTagsValidation(t *testing.T) {
+	err := (&Manifest{Extensions: []ExtensionSpec{
+		{Name: "my-widget-plugin", Tags: []string{"stable", "", "stable"}, Source: Source{Path: "my-widget-plugin-1.0.0.zip"}},
+	}}).Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "extensions[0]: tags must not be empty")
+	assert.Contains(t, err.Error(), `extensions[0]: duplicate tag "stable"`)
 }

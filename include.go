@@ -645,7 +645,7 @@ func (m *Manifest) rebase(dir, rootDir string) {
 //   - entries without an identity (trusted certificates, revocation lists,
 //     software, firmware, configuration, SmartREST templates) are all kept
 //     and applied in order
-//   - targets, certificateAuthority and loginOptions from over replace
+//   - targets, certificateAuthority, loginOptions and requests from over replace
 //     those of base, and a named source of over replaces the source of base
 //     with the same name
 //   - alarmMapping: the mappings are merged by type, and the mode of over
@@ -656,6 +656,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 		Targets:              base.Targets,
 		CertificateAuthority: base.CertificateAuthority,
 		LoginOptions:         base.LoginOptions,
+		Requests:             base.Requests,
 	}
 	if over.Targets != nil {
 		out.Targets = over.Targets
@@ -665,6 +666,9 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	}
 	if over.LoginOptions != nil {
 		out.LoginOptions = over.LoginOptions
+	}
+	if over.Requests != nil {
+		out.Requests = over.Requests
 	}
 
 	out.Sources = mergeNamedSources(base.Sources, over.Sources)

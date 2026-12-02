@@ -707,7 +707,11 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"
+          "description": "Tags which the version of the source carries (defaults to [latest]; an empty list manages no tags). Kept in sync on every run, also when the version is already uploaded: a tag on another version is moved to the version of the source, so pinning the source to an older release moves the tags back to it"
+        },
+        "webSdkStableTag": {
+          "type": "boolean",
+          "description": "Also tag the version of the source with \u003cmajor\u003e-stable, from the webSdkVersion in its cumulocity.json (e.g. 1018.0.42 gives 1018-stable), moved like the other tags"
         },
         "availability": {
           "type": "string",
@@ -1503,6 +1507,14 @@
         "manifest": {
           "$ref": "#/$defs/MicroserviceManifestSpec",
           "description": "Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides"
+        },
+        "keepBinaries": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run, but the active binary is always kept. 0 or omitted keeps all binaries",
+          "examples": [
+            3
+          ]
         }
       },
       "additionalProperties": false,
@@ -1718,6 +1730,25 @@
         }
       ],
       "description": "Kubernetes quantity above zero, such as 500m, 2 or 4Gi"
+    },
+    "RequestsSpec": {
+      "properties": {
+        "retries": {
+          "type": "integer",
+          "maximum": 10,
+          "minimum": 0,
+          "description": "How often a failed request is retried (default 3; 0 turns retries off): downloads and idempotent platform requests (GET, PUT, DELETE) on connection errors and HTTP 408, 429 and 5xx responses, waiting as long as a Retry-After header asks. Interrupted downloads resume where they stopped when the server supports it"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Time limit of a single request including the transfer of its body (Go duration; default: no limit for platform requests and 30m for downloads). A request which runs out of time is retried like a failed one",
+          "examples": [
+            "10m"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     },
     "RetentionRuleSpec": {
       "properties": {
@@ -3169,6 +3200,10 @@
       },
       "type": "object",
       "description": "Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"
+    },
+    "requests": {
+      "$ref": "#/$defs/RequestsSpec",
+      "description": "Retries and timeout of the HTTP requests of a run: downloads and platform requests (the --retries and --timeout flags override them). The requests section of a later file replaces the one of an earlier file"
     },
     "sops": {
       "type": "object",

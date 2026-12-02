@@ -222,6 +222,9 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		},
 	})
 	bootstrapClient.UseTenantInUsername = true
+	if s.Requests != nil {
+		s.Requests.ApplyTo(bootstrapClient)
+	}
 
 	users, err := fetchServiceUsers(ctx, bootstrapClient, name, targets)
 	if err != nil {

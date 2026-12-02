@@ -21,7 +21,7 @@ func newBundleCmd() *cobra.Command {
 	var manifestFlag, output string
 	var extra []string
 	cmd := &cobra.Command{
-		Use:   "bundle [manifest.yaml] -o bundle.tar.gz",
+		Use:   "bundle [manifest.yaml] --output-file bundle.tar.gz",
 		Short: "Package a manifest with its files into a bundle",
 		Long: `Package a manifest and the local files it uses into a bundle archive (.tar.gz,
 .tgz or .zip), which other manifests include from a path, a URL or a GitHub release
@@ -32,20 +32,20 @@ local sources (source.path). Includes from URLs and GitHub releases stay remote.
 Files used by hooks and commands (e.g. scripts) are added with --add. All files
 must be in the manifest directory or below it.`,
 		Example: formatExamples(
-			example{"bundle tenant.yaml -o blueprint.tar.gz", "Package tenant.yaml with the files it uses"},
-			example{"bundle prod.yaml -o blueprint.zip --add scripts", "Also add the scripts directory used by hooks"},
+			example{"bundle tenant.yaml --output-file blueprint.tar.gz", "Package tenant.yaml with the files it uses"},
+			example{"bundle prod.yaml --output-file blueprint.zip --add scripts", "Also add the scripts directory used by hooks"},
 		),
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeManifestFiles,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// --output is checked here rather than with MarkFlagRequired: cobra lists
+			// --output-file is checked here rather than with MarkFlagRequired: cobra lists
 			// required flags among the argument completions, and mixed with the
 			// yaml/yml extension filter that breaks shell completion
 			if output == "" {
-				return fmt.Errorf(`required flag "output" not set`)
+				return fmt.Errorf(`required flag "output-file" not set`)
 			}
 			if manifestFlag != "" && len(args) > 0 {
-				return fmt.Errorf("specify the manifest either with -f or as an argument, not both")
+				return fmt.Errorf("specify the manifest either with --manifest or as an argument, not both")
 			}
 			manifestPath := manifestFlag
 			if len(args) > 0 {
@@ -57,8 +57,8 @@ must be in the manifest directory or below it.`,
 			return runBundle(manifestPath, output, extra)
 		},
 	}
-	cmd.Flags().StringVarP(&manifestFlag, "manifest", "f", "", "Path to the tenant manifest file (default: tenant.yaml)")
-	cmd.Flags().StringVarP(&output, "output", "o", "", "Bundle file to write (.tar.gz, .tgz or .zip)")
+	cmd.Flags().StringVar(&manifestFlag, "manifest", "", "Path to the tenant manifest file (default: tenant.yaml)")
+	cmd.Flags().StringVar(&output, "output-file", "", "Bundle file to write (.tar.gz, .tgz or .zip)")
 	cmd.Flags().StringArrayVar(&extra, "add", nil, "Also add a file or directory (e.g. scripts used by hooks); repeatable")
 	_ = cmd.RegisterFlagCompletionFunc("manifest", completeManifestFiles)
 	return cmd
@@ -70,7 +70,7 @@ func runBundle(manifestPath, output string, extra []string) error {
 		return fmt.Errorf("%s: bundle a local manifest file", manifestPath)
 	}
 	if !isBundleArchive(output) {
-		return fmt.Errorf("output %s must end with .tar.gz, .tgz or .zip", output)
+		return fmt.Errorf("--output-file %s must end with .tar.gz, .tgz or .zip", output)
 	}
 	abs, err := filepath.Abs(manifestPath)
 	if err != nil {

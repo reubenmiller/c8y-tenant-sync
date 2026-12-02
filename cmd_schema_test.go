@@ -13,7 +13,7 @@ import (
 )
 
 // TestSchemaFileUpToDate ensures the committed tenant.schema.json matches the
-// Go types. Regenerate with: go run . schema -o tenant.schema.json
+// Go types. Regenerate with: go run . schema --output-file tenant.schema.json
 func TestSchemaFileUpToDate(t *testing.T) {
 	generated, err := GenerateSchema()
 	require.NoError(t, err)
@@ -22,7 +22,7 @@ func TestSchemaFileUpToDate(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.True(t, bytes.Equal(generated, committed),
-		"tenant.schema.json is out of date; regenerate with: go run . schema -o tenant.schema.json")
+		"tenant.schema.json is out of date; regenerate with: go run . schema --output-file tenant.schema.json")
 }
 
 // compileSchema compiles the generated schema for validation tests

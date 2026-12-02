@@ -73,7 +73,7 @@ func TestRunTenantAdminCreatesAndConfiguresTenant(t *testing.T) {
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 	password := readSecretsFile(t, secretsFile)["customer-a-admin"].Value
@@ -90,7 +90,7 @@ func TestRunTenantAdminCreatesAndConfiguresTenant(t *testing.T) {
 	// Second run: the tenant exists and the password comes from the secrets file
 	require.Len(t, store.tenants, 1)
 	stdout, stderr = captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 	assert.Contains(t, stdout, "[tenants] "+customerDomain+" (unchanged)")
@@ -109,7 +109,7 @@ func TestRunTenantAdminFailsWhenSecretsFileWasLost(t *testing.T) {
 
 	var runErr error
 	captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.Error(t, runErr)
 	assert.Contains(t, runErr.Error(), "the admin password ${generate:customer-a-admin} was generated in this run but the tenant already existed")

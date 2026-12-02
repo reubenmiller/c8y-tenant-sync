@@ -186,6 +186,10 @@ type appEntry struct {
 	// manifest overrides the cumulocity.json of a microservice source
 	manifest *MicroserviceManifestSpec
 
+	// keepBinaries is the number of binaries of a microservice with a
+	// source to keep (0 keeps all)
+	keepBinaries int
+
 	// hosted is the web application entry when it has a source: it is kept
 	// as a tenant-owned copy at the version of the source
 	hosted *ApplicationSpec
@@ -201,6 +205,8 @@ func microserviceEntry(spec MicroserviceSpec) appEntry {
 		context:    spec.ContextPath,
 		source:     spec.Source,
 		manifest:   spec.Manifest,
+
+		keepBinaries: spec.KeepBinaries,
 	}
 }
 
@@ -290,6 +296,9 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 				detail = "create/upload if missing or its manifest differs from the shipped manifest plus the overrides, then subscribe"
 			} else if entry.source != nil {
 				detail = "create/upload if missing, then subscribe"
+			}
+			if entry.subscribed && entry.hosted == nil && entry.source != nil && entry.keepBinaries > 0 {
+				detail += fmt.Sprintf("; keep the newest %d binaries", entry.keepBinaries)
 			}
 			s.record(entry.section, entry.name, ActionPlanned, detail, nil)
 		}
@@ -496,8 +505,7 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 			if desiredVersion == "" {
 				detail = "binary upload skipped (no version in the source; use --force to re-upload)"
 			}
-			s.record(entry.section, entry.name, ActionUnchanged, detail, nil)
-			return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
+			return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 		}
 	}
 
@@ -548,8 +556,7 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 				if desiredVersion == "" {
 					detail = "manifest overrides already active (no version in the source; use --force to re-upload)"
 				}
-				s.record(entry.section, entry.name, ActionUnchanged, detail, nil)
-				return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
+				return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 			}
 			reason = "manifest: " + strings.Join(drift, ", ")
 			if !s.checkMicroserviceHosting(ctx, entry) {
@@ -622,23 +629,71 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		return "", false
 	}
 
+	action, detail := ActionUpdated, ""
 	switch {
 	case !exists:
-		s.record(entry.section, entry.name, ActionCreated, "created and uploaded "+files[0].Filename+overrides, nil)
+		action, detail = ActionCreated, "created and uploaded "+files[0].Filename+overrides
 	case reason == "no binary":
-		s.record(entry.section, entry.name, ActionUpdated, "uploaded "+files[0].Filename+overrides+" (the application had no binary)", nil)
+		detail = "uploaded " + files[0].Filename + overrides + " (the application had no binary)"
 	case reason == "version":
 		from := currentVersion
 		if from == "" {
 			from = "unknown"
 		}
-		s.record(entry.section, entry.name, ActionUpdated, fmt.Sprintf("version %s -> %s (uploaded %s%s)", from, desiredVersion, files[0].Filename, overrides), nil)
+		detail = fmt.Sprintf("version %s -> %s (uploaded %s%s)", from, desiredVersion, files[0].Filename, overrides)
 	case strings.HasPrefix(reason, "manifest: "):
-		s.record(entry.section, entry.name, ActionUpdated, fmt.Sprintf("%s differs (re-uploaded %s%s)", reason, files[0].Filename, overrides), nil)
+		detail = fmt.Sprintf("%s differs (re-uploaded %s%s)", reason, files[0].Filename, overrides)
 	default:
-		s.record(entry.section, entry.name, ActionUpdated, "re-uploaded "+files[0].Filename+overrides, nil)
+		detail = "re-uploaded " + files[0].Filename + overrides
+	}
+
+	// The uploaded binary is now the active one, which is never deleted
+	deleted, err := s.deleteOldBinaries(ctx, entry, app.Data.ID(), upload.Data.Get("activeVersionId").String())
+	detail += deleted
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, detail+"; delete old binaries", err)
+	} else {
+		s.record(entry.section, entry.name, action, detail, nil)
 	}
 	return s.cacheAppSelfLink(entry.name, app.Data.Self()), true
+}
+
+// recordUnchangedBinary records an application whose binary needs no upload.
+// The binaries beyond keepBinaries are still deleted, so lowering the number
+// or binaries left over from earlier deployments are cleaned up on the next
+// run.
+func (s *Syncer) recordUnchangedBinary(ctx context.Context, entry appEntry, app jsonmodels.Application, detail string) (string, bool) {
+	action := ActionUnchanged
+	deleted, err := s.deleteOldBinaries(ctx, entry, app.ID(), app.Get("activeVersionId").String())
+	if deleted != "" {
+		action = ActionUpdated
+		detail += deleted
+	}
+	if err != nil {
+		s.record(entry.section, entry.name, ActionFailed, detail+"; delete old binaries", err)
+	} else {
+		s.record(entry.section, entry.name, action, detail, nil)
+	}
+	return s.cacheAppSelfLink(entry.name, app.Self()), true
+}
+
+// deleteOldBinaries deletes the oldest binaries of the application beyond the
+// keepBinaries of the entry, never the active binary (read from the
+// application when activeID is empty). It returns the note for the result
+// detail, empty when nothing was deleted.
+func (s *Syncer) deleteOldBinaries(ctx context.Context, entry appEntry, appID, activeID string) (string, error) {
+	if entry.keepBinaries <= 0 {
+		return "", nil
+	}
+	rotate := s.Client.Applications.RotateBinaries(ctx, appID, applications.RotateBinariesOptions{
+		Keep:            entry.keepBinaries,
+		ActiveVersionID: activeID,
+	})
+	note := ""
+	if deleted, _ := rotate.Meta["deletedBinaries"].([]string); len(deleted) > 0 {
+		note = fmt.Sprintf("; deleted %d old binaries", len(deleted))
+	}
+	return note, rotate.Err
 }
 
 // checkMicroserviceHosting records a failure and returns false when the

@@ -30,7 +30,7 @@ func runForReport(t *testing.T, manifest string, args ...string) (error, string)
 	t.Setenv(EnvGitHubStepSummary, "")
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, append([]string{"run", "-f", manifest}, args...)...)
+		runErr = runRoot(t, append([]string{"run", manifest}, args...)...)
 	})
 	return runErr, stdout
 }
@@ -211,7 +211,7 @@ func TestRunReportWrittenOnFailureWithoutSecrets(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--report", jsonPath, "--report", mdPath)
+		runErr = runRoot(t, "run", manifest, "--report", jsonPath, "--report", mdPath)
 	})
 	require.ErrorIs(t, runErr, errExitFailures, stdout)
 
@@ -267,7 +267,7 @@ func TestRunReportGitHubStepSummary(t *testing.T) {
 	t.Setenv(EnvGitHubStepSummary, summary)
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--report", ReportGitHub)
+		runErr = runRoot(t, "run", manifest, "--report", ReportGitHub)
 	})
 	require.NoError(t, runErr, stdout)
 
@@ -298,7 +298,7 @@ func TestRunReportWriteErrorDoesNotHideFailure(t *testing.T) {
 	t.Setenv(EnvGitHubStepSummary, "")
 	var failErr error
 	captureStdio(t, func() {
-		failErr = runRoot(t, "run", "-f", manifest, "--only", SectionTenantOptions, "--report", badPath)
+		failErr = runRoot(t, "run", manifest, "--only", SectionTenantOptions, "--report", badPath)
 	})
 	assert.ErrorIs(t, failErr, errExitFailures)
 }
@@ -319,7 +319,7 @@ func TestRunReportWrittenWhenAborted(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--report", jsonPath)
+		runErr = runRoot(t, "run", manifest, "--report", jsonPath)
 	})
 	require.Error(t, runErr, stdout)
 
@@ -352,7 +352,7 @@ func TestRunFailOnChange(t *testing.T) {
 	setupRunAgainst(t, f)
 	var applyErr error
 	captureStdio(t, func() {
-		applyErr = runRoot(t, "run", "-f", manifest, "--only", SectionTenantOptions, "--fail-on-change")
+		applyErr = runRoot(t, "run", manifest, "--only", SectionTenantOptions, "--fail-on-change")
 	})
 	assert.NoError(t, applyErr)
 }
@@ -382,7 +382,7 @@ func TestRunGitHubSummaryAutomatic(t *testing.T) {
 	summary := inGitHubActions(t)
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, stdout, _ := runCaptured(t, "run", "-f", manifest)
+	runErr, stdout, _ := runCaptured(t, "run", manifest)
 	require.NoError(t, runErr, stdout)
 	content := readText(t, summary)
 	assert.True(t, strings.HasPrefix(content, "# Earlier step\n\n## Tenant sync report: success"), "appended: %s", content)
@@ -393,12 +393,12 @@ func TestRunGitHubSummaryOptOut(t *testing.T) {
 	summary := inGitHubActions(t)
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, stdout, _ := runCaptured(t, "run", "-f", manifest, "--github-summary=false")
+	runErr, stdout, _ := runCaptured(t, "run", manifest, "--github-summary=false")
 	require.NoError(t, runErr, stdout)
 	assert.Equal(t, "# Earlier step\n\n", readText(t, summary))
 
 	// An explicit --report github still writes it
-	runErr, stdout, _ = runCaptured(t, "run", "-f", manifest, "--github-summary=false", "--report", ReportGitHub)
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--github-summary=false", "--report", ReportGitHub)
 	require.NoError(t, runErr, stdout)
 	assert.Equal(t, 1, strings.Count(readText(t, summary), "## Tenant sync report"))
 }
@@ -408,7 +408,7 @@ func TestRunGitHubSummaryNotInActions(t *testing.T) {
 	t.Setenv(EnvGitHubActions, "")
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, stdout, _ := runCaptured(t, "run", "-f", manifest)
+	runErr, stdout, _ := runCaptured(t, "run", manifest)
 	require.NoError(t, runErr, stdout)
 	assert.Equal(t, "# Earlier step\n\n", readText(t, summary), "nothing is written outside GitHub Actions")
 }
@@ -417,12 +417,12 @@ func TestRunGitHubSummaryWrittenOnce(t *testing.T) {
 	summary := inGitHubActions(t)
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, stdout, _ := runCaptured(t, "run", "-f", manifest, "--report", ReportGitHub)
+	runErr, stdout, _ := runCaptured(t, "run", manifest, "--report", ReportGitHub)
 	require.NoError(t, runErr, stdout)
 	assert.Equal(t, 1, strings.Count(readText(t, summary), "## Tenant sync report"))
 
 	// Also when the summary file is given as a --report path
-	runErr, stdout, _ = runCaptured(t, "run", "-f", manifest, "--report-format", "markdown", "--report", summary)
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--report-format", "markdown", "--report", summary)
 	require.NoError(t, runErr, stdout)
 	assert.Equal(t, 1, strings.Count(readText(t, summary), "## Tenant sync report"))
 }
@@ -434,13 +434,13 @@ func TestRunGitHubSummaryWriteFailureIsAWarning(t *testing.T) {
 	t.Setenv(EnvGitHubStepSummary, filepath.Join(blocker, "summary.md")) // parent is a file
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, stdout, stderr := runCaptured(t, "run", "-f", manifest)
+	runErr, stdout, stderr := runCaptured(t, "run", manifest)
 	assert.NoError(t, runErr, stdout)
 	assert.Contains(t, stderr, "failed to write report")
 	assert.Contains(t, stderr, "GitHub step summary, ignored")
 
 	// An explicit request fails the run
-	runErr, _, _ = runCaptured(t, "run", "-f", manifest, "--report", ReportGitHub)
+	runErr, _, _ = runCaptured(t, "run", manifest, "--report", ReportGitHub)
 	assert.ErrorContains(t, runErr, "failed to write report")
 }
 
@@ -453,7 +453,7 @@ func TestRunGitHubSummaryOnFailure(t *testing.T) {
 	t.Setenv(EnvGitHubStepSummary, summary)
 	manifest := writeManifest(t, reportManifest)
 
-	runErr, _, _ := runCaptured(t, "run", "-f", manifest, "--only", SectionTenantOptions)
+	runErr, _, _ := runCaptured(t, "run", manifest, "--only", SectionTenantOptions)
 	assert.ErrorIs(t, runErr, errExitFailures)
 	assert.Contains(t, readText(t, summary), "## Tenant sync report: failed")
 }

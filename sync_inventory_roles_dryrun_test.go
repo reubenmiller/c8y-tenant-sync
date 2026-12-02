@@ -372,7 +372,7 @@ users:
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--dry")
+		runErr = runRoot(t, "run", manifest, "--dry")
 	})
 	require.NoError(t, runErr, stdout)
 	assert.Contains(t, stdout, "[inventoryRoles] Site operator (planned): create with permissions: ALARM:*:ADMIN")

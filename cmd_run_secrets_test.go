@@ -51,7 +51,7 @@ func TestRunGeneratesPasswordAndMasksOutput(t *testing.T) {
 	stdout, stderr := captureStdio(t, func() {
 		// --debug makes the go-c8y client print request bodies (including
 		// the password) to stderr
-		runErr = runRoot(t, "run", "-f", manifest, "--debug")
+		runErr = runRoot(t, "run", manifest, "--debug")
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 
@@ -92,7 +92,7 @@ func TestRunLooksUpTenantForSecrets(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	secrets := readSecretsFile(t, filepath.Join(dir, "tenant.secrets.yaml"))
@@ -118,7 +118,7 @@ func TestRunReusesGeneratedValues(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	assert.NotContains(t, stdout, "🔐 Generated", "no new values")
@@ -143,7 +143,7 @@ func TestRunNewValueForExistingUserIsReportedAsNotApplied(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	assert.Contains(t, stdout, "generated password ${generate:svc-dashboard-password} not applied (the user already exists)")
@@ -161,7 +161,7 @@ func TestRunDryRunDoesNotGenerate(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	assert.NoFileExists(t, filepath.Join(dir, "tenant.secrets.yaml"))
@@ -180,7 +180,7 @@ func TestRunSavesGeneratedValuesWhenTheRunFails(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	assert.ErrorIs(t, runErr, errExitFailures)
 	assert.Contains(t, readSecretsFile(t, filepath.Join(dir, "tenant.secrets.yaml")), "svc-dashboard-password",
@@ -194,12 +194,12 @@ func TestRunSecretsFlags(t *testing.T) {
 	require.NoError(t, os.WriteFile(manifest, []byte(generatedUserManifest), 0o644))
 	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
 
-	assert.ErrorContains(t, runRoot(t, "run", "-f", manifest, "--secrets-encryption", "aes"), `invalid --secrets-encryption "aes"`)
+	assert.ErrorContains(t, runRoot(t, "run", manifest, "--secrets-encryption", "aes"), `invalid --secrets-encryption "aes"`)
 
 	// --secrets-file is read (an encrypted file needs sops unless none is set)
 	custom := filepath.Join(dir, "custom.yaml")
 	require.NoError(t, os.WriteFile(custom, []byte(encryptedManifest), 0o600))
-	err := runRoot(t, "run", "-f", manifest, "--secrets-file", custom, "--secrets-encryption", "none")
+	err := runRoot(t, "run", manifest, "--secrets-file", custom, "--secrets-encryption", "none")
 	assert.ErrorContains(t, err, "custom.yaml is encrypted with sops")
 }
 

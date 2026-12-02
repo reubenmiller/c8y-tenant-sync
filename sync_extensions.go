@@ -33,6 +33,12 @@ func (s *Syncer) SyncExtensions(ctx context.Context, specs []ExtensionSpec) erro
 
 		if s.DryRun {
 			detail := "create if missing, upload the source version if it is not on the extension yet"
+			if tags := spec.tagsOrDefault(); len(tags) > 0 || spec.WebSdkStableTag {
+				if spec.WebSdkStableTag {
+					tags = append(slices.Clone(tags), "<web SDK major>-stable")
+				}
+				detail += ", move the tags " + strings.Join(tags, ", ") + " to it"
+			}
 			if spec.Availability != "" {
 				detail += ", availability " + spec.Availability
 			}
@@ -99,7 +105,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		return
 	}
 
-	manifest := plugins.ManifestFile{}
+	manifest := extensionArchiveManifest{}
 	if err := plugins.GetManifestContents(files[0].Path, &manifest); err != nil {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "read "+files[0].Filename, err)
 		return
@@ -148,9 +154,10 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		created = true
 	}
 
-	tags := spec.Tags
-	if tags == nil {
-		tags = []string{applicationplugins.VersionLatest}
+	tags, err := spec.wantedTags(manifest.WebSdkVersion)
+	if err != nil {
+		s.record(SectionExtensions, spec.Name, ActionFailed, "read "+files[0].Filename, err)
+		return
 	}
 	s.extensionCache = nil // the extension or its versions change
 	upload := s.Client.ApplicationVersions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
@@ -160,6 +167,21 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 	}
 
 	detail := fmt.Sprintf("uploaded version %s (%s)", version, files[0].Filename) + changed
+	if existing != nil && len(tags) > 0 {
+		// The new version carries the tags: take them off the other
+		// versions. The extension is read again, since the platform moves
+		// the latest tag to an uploaded version itself.
+		uploaded, err := s.ownedExtension(ctx, spec.Name, owner)
+		if err == nil && uploaded != nil {
+			var moved string
+			moved, _, err = s.alignExtensionTags(ctx, *uploaded, version, tags)
+			detail += moved
+		}
+		if err != nil {
+			s.record(SectionExtensions, spec.Name, ActionFailed, detail, err)
+			return
+		}
+	}
 	if created || slices.Contains(tags, applicationplugins.VersionLatest) {
 		// Like the extensions uploaded in the Administration application, the
 		// latest version is the active one
@@ -288,29 +310,55 @@ func (s *Syncer) syncExtensionAvailability(ctx context.Context, spec ExtensionSp
 }
 
 // recordUploadedExtension records an extension whose version is already
-// uploaded. An extension without an active version (uploaded by earlier
-// versions of the tool) gets the version with the latest tag activated.
-// changed is the availability change made before (see
-// syncExtensionAvailability).
+// uploaded. The tags of the entry are moved to the version, and the version
+// is activated when the latest tag moved to it. An extension without an
+// active version (uploaded by earlier versions of the tool) gets the version
+// with the latest tag activated. changed is the availability change made
+// before (see syncExtensionAvailability).
 func (s *Syncer) recordUploadedExtension(ctx context.Context, spec ExtensionSpec, plugin jsonmodels.UIPlugin, version, changed string) {
 	detail := "version " + version + " already uploaded" + changed
-	if plugin.ActiveVersionID() != "" {
+
+	webSdkVersion := ""
+	if spec.WebSdkStableTag {
+		manifest, err := s.extensionManifest(ctx, plugin.ContextPath(), version)
+		if err != nil {
+			s.record(SectionExtensions, spec.Name, ActionFailed, detail, err)
+			return
+		}
+		webSdkVersion = manifest.Get("webSdkVersion").String()
+	}
+	tags, err := spec.wantedTags(webSdkVersion)
+	if err != nil {
+		s.record(SectionExtensions, spec.Name, ActionFailed, detail, fmt.Errorf("version %s: %w", version, err))
+		return
+	}
+	moved, latestMoved, err := s.alignExtensionTags(ctx, plugin, version, tags)
+	detail += moved
+	if err != nil {
+		s.record(SectionExtensions, spec.Name, ActionFailed, detail, err)
+		return
+	}
+
+	active := ""
+	switch {
+	case latestMoved:
+		// As for an upload with the latest tag, the latest version is the
+		// active one
+		active = version
+	case plugin.ActiveVersionID() == "":
+		active = resolveExtensionVersion(plugin, applicationplugins.VersionLatest)
+		if active == "" {
+			active = version
+		}
+	}
+	binaryID := extensionBinaryID(plugin, active)
+	if active == "" || binaryID != "" && binaryID == plugin.ActiveVersionID() {
 		action := ActionUnchanged
-		if changed != "" {
+		if changed != "" || moved != "" {
 			action = ActionUpdated
 		}
 		s.record(SectionExtensions, spec.Name, action, detail, nil)
 		return
-	}
-	active := resolveExtensionVersion(plugin, applicationplugins.VersionLatest)
-	if active == "" {
-		active = version
-	}
-	binaryID := ""
-	for _, v := range plugin.Get("applicationVersions").Array() {
-		if v.Get("version").String() == active {
-			binaryID = v.Get("binaryId").String()
-		}
 	}
 	if binaryID == "" {
 		s.record(SectionExtensions, spec.Name, ActionFailed, detail, fmt.Errorf("no binary found for version %s to activate", active))
@@ -324,22 +372,169 @@ func (s *Syncer) recordUploadedExtension(ctx context.Context, spec ExtensionSpec
 	s.record(SectionExtensions, spec.Name, ActionUpdated, detail+"; activated version "+active, nil)
 }
 
-// extensionModules returns the modules of a version of an extension, which
-// are installed into a web application: the exports of the cumulocity.json of
-// the version (as the Administration application does), or its remotes for
-// extensions without exports
-func (s *Syncer) extensionModules(ctx context.Context, contextPath, version string) ([]string, error) {
+// extensionBinaryID returns the binary of a version of the extension ("" if
+// none)
+func extensionBinaryID(plugin jsonmodels.UIPlugin, version string) string {
+	for _, v := range plugin.Get("applicationVersions").Array() {
+		if v.Get("version").String() == version {
+			return v.Get("binaryId").String()
+		}
+	}
+	return ""
+}
+
+// alignExtensionTags makes the version carry the tags and takes them off the
+// other versions of the extension. The latest tag is only taken off another
+// version after the version holds it, so the extension always has a latest
+// version; the other tags are taken off first, so no two versions hold one.
+// A version which is not on the plugin yet (just uploaded) already holds the
+// tags. It returns the change for the detail of the entry ("" when nothing
+// changed) and whether the latest tag was added to the version.
+func (s *Syncer) alignExtensionTags(ctx context.Context, plugin jsonmodels.UIPlugin, version string, tags []string) (string, bool, error) {
+	if len(tags) == 0 {
+		return "", false, nil
+	}
+	type tagChange struct {
+		version string
+		keep    []string
+		removed []string
+	}
+	var before, after []tagChange
+	var current []string
+	found := false
+	for _, v := range plugin.Get("applicationVersions").Array() {
+		have := []string{}
+		for _, t := range v.Get("tags").Array() {
+			have = append(have, t.String())
+		}
+		if v.Get("version").String() == version {
+			current, found = have, true
+			continue
+		}
+		change := tagChange{version: v.Get("version").String(), keep: []string{}}
+		for _, t := range have {
+			if slices.Contains(tags, t) {
+				change.removed = append(change.removed, t)
+			} else {
+				change.keep = append(change.keep, t)
+			}
+		}
+		switch {
+		case len(change.removed) == 0:
+		case slices.Contains(change.removed, applicationplugins.VersionLatest):
+			after = append(after, change)
+		default:
+			before = append(before, change)
+		}
+	}
+	if !found {
+		current = tags
+	}
+	var added []string
+	for _, t := range tags {
+		if !slices.Contains(current, t) {
+			added = append(added, t)
+		}
+	}
+	if len(before) == 0 && len(after) == 0 && len(added) == 0 {
+		return "", false, nil
+	}
+
+	s.extensionCache = nil // the tags of the versions change
+	removed := ""
+	untag := func(changes []tagChange) error {
+		for _, c := range changes {
+			if result := s.Client.ApplicationVersions.Update(ctx, plugin.ID(), c.version, c.keep); result.Err != nil {
+				return fmt.Errorf("remove the tags %s from version %s: %w", strings.Join(c.removed, ", "), c.version, result.Err)
+			}
+			removed += fmt.Sprintf("; tags %s removed from %s", strings.Join(c.removed, ", "), c.version)
+		}
+		return nil
+	}
+	if err := untag(before); err != nil {
+		return removed, false, err
+	}
+	addedDetail := ""
+	if len(added) > 0 {
+		if result := s.Client.ApplicationVersions.Update(ctx, plugin.ID(), version, append(slices.Clone(current), added...)); result.Err != nil {
+			return removed, false, fmt.Errorf("add the tags %s to version %s: %w", strings.Join(added, ", "), version, result.Err)
+		}
+		addedDetail = "; tags " + strings.Join(added, ", ") + " added"
+	}
+	err := untag(after)
+	return addedDetail + removed, slices.Contains(added, applicationplugins.VersionLatest), err
+}
+
+// extensionArchiveManifest is the cumulocity.json of an extension archive
+type extensionArchiveManifest struct {
+	plugins.ManifestFile
+	WebSdkVersion string `json:"webSdkVersion,omitempty"`
+}
+
+// tagsOrDefault returns the tags of the entry (default: latest)
+func (e ExtensionSpec) tagsOrDefault() []string {
+	if e.Tags == nil {
+		return []string{applicationplugins.VersionLatest}
+	}
+	return e.Tags
+}
+
+// wantedTags returns the tags which the version of the source carries: the
+// tags of the entry, plus <major>-stable from the web SDK version with
+// webSdkStableTag
+func (e ExtensionSpec) wantedTags(webSdkVersion string) ([]string, error) {
+	tags := slices.Clone(e.tagsOrDefault())
+	if !e.WebSdkStableTag {
+		return tags, nil
+	}
+	tag, err := webSdkStableTag(webSdkVersion)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(tags, tag) {
+		tags = append(tags, tag)
+	}
+	return tags, nil
+}
+
+// webSdkStableTag returns <major>-stable for a web SDK version such as
+// 1018.0.42 (also ^1018.0.42 or v1018)
+func webSdkStableTag(webSdkVersion string) (string, error) {
+	trimmed := strings.TrimLeft(strings.TrimSpace(webSdkVersion), "^~>=v ")
+	major, _, _ := strings.Cut(trimmed, ".")
+	if major == "" || strings.Trim(major, "0123456789") != "" {
+		if webSdkVersion == "" {
+			return "", fmt.Errorf("webSdkStableTag is set, but the cumulocity.json has no webSdkVersion")
+		}
+		return "", fmt.Errorf("webSdkStableTag is set, but the webSdkVersion %q of the cumulocity.json has no major version", webSdkVersion)
+	}
+	return major + "-stable", nil
+}
+
+// extensionManifest returns the cumulocity.json of a version of an extension
+func (s *Syncer) extensionManifest(ctx context.Context, contextPath, version string) (gjson.Result, error) {
 	resp, err := s.Client.Resty().R().
 		SetContext(ctx).
 		SetHeader("Accept", "application/json").
 		Get("/apps/" + url.PathEscape(contextPath+"@"+version) + "/cumulocity.json")
 	if err != nil {
-		return nil, fmt.Errorf("read the cumulocity.json of %s@%s: %w", contextPath, version, err)
+		return gjson.Result{}, fmt.Errorf("read the cumulocity.json of %s@%s: %w", contextPath, version, err)
 	}
 	if resp.StatusCode() >= 300 {
-		return nil, fmt.Errorf("read the cumulocity.json of %s@%s: %s", contextPath, version, resp.Status())
+		return gjson.Result{}, fmt.Errorf("read the cumulocity.json of %s@%s: %s", contextPath, version, resp.Status())
 	}
-	manifest := gjson.ParseBytes(resp.Bytes())
+	return gjson.ParseBytes(resp.Bytes()), nil
+}
+
+// extensionModules returns the modules of a version of an extension, which
+// are installed into a web application: the exports of the cumulocity.json of
+// the version (as the Administration application does), or its remotes for
+// extensions without exports
+func (s *Syncer) extensionModules(ctx context.Context, contextPath, version string) ([]string, error) {
+	manifest, err := s.extensionManifest(ctx, contextPath, version)
+	if err != nil {
+		return nil, err
+	}
 	var modules []string
 	for _, export := range manifest.Get("exports").Array() {
 		if name := export.Get("module").String(); name != "" && !slices.Contains(modules, name) {

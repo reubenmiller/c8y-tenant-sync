@@ -70,5 +70,5 @@ func TestBundleRequiresOutput(t *testing.T) {
 	cmd.SetArgs([]string{"bundle", "tenant.yaml"})
 	err := cmd.Execute()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `"output"`)
+	assert.Contains(t, err.Error(), `"output-file"`)
 }

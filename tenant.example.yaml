@@ -3,8 +3,8 @@
 # Example tenant-sync manifest
 #
 # Validate with: c8y tenant-sync validate tenant.yaml
-# Preview with:  c8y tenant-sync run -f tenant.yaml --dry
-# Apply with:    c8y tenant-sync run -f tenant.yaml
+# Preview with:  c8y tenant-sync run tenant.yaml --dry
+# Apply with:    c8y tenant-sync run tenant.yaml
 #
 # Environment variables are expanded with ${VAR} syntax before parsing,
 # so secrets (e.g. GitHub tokens) can be injected from the environment.
@@ -163,6 +163,15 @@ certificateRevocationLists:
 #       username: ${RESOURCE_USER}
 #       passwordFrom: {env: RESOURCE_PASSWORD}
 
+# Retries and timeout of the HTTP requests (downloads and platform
+# requests). Failed downloads and idempotent platform requests are retried
+# on connection errors and 408, 429 and 5xx responses; interrupted downloads
+# resume where they stopped. The --retries and --timeout flags win.
+# requests:
+#   retries: 5      # 0-10 (default 3); 0 turns retries off
+#   timeout: 10m    # limit of a single request (default: none for platform
+#                   # requests, 30m for downloads)
+
 # Subscribe microservices to the target tenant (idempotent)
 microservices:
   - name: advanced-software-mgmt
@@ -186,6 +195,9 @@ microservices:
       resources: {cpu: "2", memory: 4Gi}
       replicas: 2
       appendRequiredRoles: [ROLE_SMS_ADMIN]
+    # Delete the oldest binaries beyond this number (the active one is
+    # always kept); omit to keep every uploaded binary
+    keepBinaries: 3
 
   # A file from an http(s) server, with the credentials of a named source
   # (see sources below)
@@ -213,6 +225,10 @@ extensions:
     source:
       path: ./build/my-widget-plugin-1.0.0.zip
       optional: true
+    # Tags carried by the version of the source on every run (default:
+    # [latest]); moved from other versions, so pinning the source to an older
+    # release moves them back to it
+    tags: [latest, stable]
     # Who can see and install the extension: PRIVATE (the tenant running the
     # sync), SHARED (its subtenants too) or MARKET (every tenant). Set when
     # the extension is created and kept in sync; left as it is when not set

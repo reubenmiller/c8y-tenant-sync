@@ -67,8 +67,10 @@ type Manifest struct {
 	SmartFunctions []SmartFunctionSpec `yaml:"smartFunctions" json:"smartFunctions,omitempty" jsonschema:"description=Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code, configuration or tests differ"`
 
 	DeviceProfiles []DeviceProfileSpec `yaml:"deviceProfiles" json:"deviceProfiles,omitempty" jsonschema:"description=Device profiles referencing firmware/software/configuration in the tenant"`
-	Commands       []CommandGroupSpec  `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
-	Hooks          HooksSpec           `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
+	// DeploymentManager is in private preview (deploymentManagerPreviewNote)
+	DeploymentManager *DeploymentManagerSpec `yaml:"deploymentManager" json:"deploymentManager,omitempty" jsonschema:"description=Deployment Manager (private preview: not generally available; the tenant must be subscribed to the deployment-admin-api microservice\\, and this section may change with the API): deployments (rollout profiles) with their versions (target states)\\, matched by key and version"`
+	Commands          []CommandGroupSpec     `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
+	Hooks             HooksSpec              `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
 
 	// Sources are named sources which entries refer to with
 	// source.http.from
@@ -1025,6 +1027,9 @@ func (m *Manifest) UserWarnings() []string {
 				"globalRoles[%d].permissions: mode exact without items removes all permissions of %q", i, role.Name))
 		}
 	}
+	if dm := m.DeploymentManager; dm != nil && dm.Deployments.Exact() && dm.Deployments.Len() == 0 {
+		warnings = append(warnings, "deploymentManager.deployments: mode exact without items deletes every deployment of the Deployment Manager with all its versions")
+	}
 	for i, ms := range m.Microservices {
 		if ms.Wait.rollback() && ms.KeepBinaries == 1 {
 			warnings = append(warnings, fmt.Sprintf(
@@ -1496,7 +1501,7 @@ type ProfileFirmwareRef struct {
 	Version string `yaml:"version" json:"version,omitempty" jsonschema:"description=Exact firmware version (must exist in the tenant unless url is set); mutually exclusive with versionSelector"`
 
 	// VersionSelector selects the version by semver when the manifest is applied
-	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
+	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest)\\, a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0)\\, an exact version (1.2.3) or =<version> for a version which is not semver (=nightly); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
 
 	// IncludePrereleases considers prerelease versions (e.g. 1.2.0-rc1) for
 	// versionSelector
@@ -1509,7 +1514,7 @@ type ProfileSoftwareRef struct {
 	Version string `yaml:"version" json:"version,omitempty" jsonschema:"description=Exact software version (must exist in the tenant unless url is set); mutually exclusive with versionSelector"`
 
 	// VersionSelector selects the version by semver when the manifest is applied
-	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest) or a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
+	VersionSelector string `yaml:"versionSelector" json:"versionSelector,omitempty" jsonschema:"description=Select the version from the versions in the tenant by semver: latest or latest-N (e.g. latest-1 for the second latest)\\, a semver constraint selecting the highest matching version (e.g. ^1.2 or >=1.0 <2.0)\\, an exact version (1.2.3) or =<version> for a version which is not semver (=nightly); mutually exclusive with version,example=latest,example=latest-1,example=^1.2"`
 
 	// IncludePrereleases considers prerelease versions (e.g. 1.2.0-rc1) for
 	// versionSelector
@@ -2411,6 +2416,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	errs = append(errs, validateSmartFunctions(m.SmartFunctions)...)
+	errs = append(errs, validateDeploymentManager(m.DeploymentManager)...)
 	errs = append(errs, m.DigitalTwin.validate()...)
 	errs = append(errs, m.LoginOptions.validate()...)
 	errs = append(errs, m.LoginOptions.validateGlobalRoles(absentGlobalRoles)...)

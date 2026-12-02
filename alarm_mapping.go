@@ -231,7 +231,7 @@ func (s *Syncer) SyncAlarmMapping(ctx context.Context, section ManagedList[Alarm
 
 	var writeErr error
 	if len(changes) > 0 && !s.DryRun {
-		writeErr = s.Client.Tenants.Options.UpdateByCategory(ctx, tenantoptions.UpdateByCategoryOption{
+		writeErr = s.Client.Tenants.Options.UpdateByCategory(ctx, tenantoptions.UpdateByCategoryOptions{
 			Category: AlarmMappingCategory,
 			Body:     changes,
 		}).Err

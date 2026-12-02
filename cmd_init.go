@@ -128,6 +128,19 @@ software:
 #     software:
 #       - name: mypackage
 #         version: 1.0.0
+
+# deploymentManager:   # private preview: needs the deployment-admin-api microservice
+#   deployments:
+#     - key: linux-fleet
+#       name: Linux fleet
+#       gateController: stepped
+#       versions:
+#         - version: 1.0.0
+#           modules:
+#             - selectionCriteria: []
+#               payload:
+#                 software:
+#                   - {name: mypackage, version: 1.0.0, action: install}
 `
 
 // packagesFolder is the software folder of the minimal manifest, which init creates

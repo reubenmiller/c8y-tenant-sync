@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/inventory/managedobjects"
@@ -87,14 +88,14 @@ func (s *Syncer) SyncInventoryRoles(ctx context.Context, specs []InventoryRoleSp
 
 		switch plan.action {
 		case ActionCreated:
-			created := s.Client.InventoryRoles.Create(ctx, plan.body)
+			created := s.Client.UserRoles.Inventory.Create(ctx, plan.body)
 			if created.Err != nil {
 				s.record(SectionInventoryRoles, spec.Name, ActionFailed, "create inventory role", created.Err)
 				continue
 			}
 			s.record(SectionInventoryRoles, spec.Name, ActionCreated, "", nil)
 		case ActionUpdated:
-			result := s.Client.InventoryRoles.Update(ctx, plan.roleID, plan.body)
+			result := s.Client.UserRoles.Inventory.Update(ctx, strconv.FormatInt(plan.roleID, 10), plan.body)
 			if result.Err != nil {
 				s.record(SectionInventoryRoles, spec.Name, ActionFailed, "update inventory role", result.Err)
 				continue
@@ -297,7 +298,7 @@ func (s *Syncer) pending() *dryRunPending {
 // listInventoryRoles returns the inventory roles of the tenant by name
 func (s *Syncer) listInventoryRoles(ctx context.Context) (map[string][]jsonmodels.InventoryRole, error) {
 	roles := map[string][]jsonmodels.InventoryRole{}
-	result := s.readClient().InventoryRoles.List(ctx, inventoryroles.ListOptions{
+	result := s.readClient().UserRoles.Inventory.List(ctx, inventoryroles.ListOptions{
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
 	for role, err := range result.Items() {
@@ -487,7 +488,7 @@ func (s *Syncer) planInventoryAssignments(ctx context.Context, userID string, ex
 	existing := map[string]*existingAssignment{}
 	var existingOrder []*existingAssignment
 	if exists {
-		result := s.readClient().DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
+		result := s.readClient().Users.DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
 			UserScopedOptions: devicepermissions.UserScopedOptions{UserID: userID},
 			PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 		})
@@ -697,9 +698,9 @@ func (s *Syncer) applyInventoryAssignments(ctx context.Context, userID string, c
 // applyInventoryAssignment writes the change of one assignment
 func (s *Syncer) applyInventoryAssignment(ctx context.Context, userScope devicepermissions.UserScopedOptions, change inventoryAssignmentChange) error {
 	deleteAssignment := func(id int64) error {
-		result := s.Client.DevicePermissions.DeleteInventoryRoleAssignment(ctx, devicepermissions.GetInventoryRoleAssignmentOptions{
+		result := s.Client.Users.DevicePermissions.DeleteInventoryRoleAssignment(ctx, devicepermissions.GetInventoryRoleAssignmentOptions{
 			UserScopedOptions: userScope,
-			ID:                id,
+			ID:                strconv.FormatInt(id, 10),
 		})
 		return result.Err
 	}
@@ -718,7 +719,7 @@ func (s *Syncer) applyInventoryAssignment(ctx context.Context, userScope devicep
 		addIDs = append(addIDs, role.id)
 	}
 	if change.assignmentID == 0 {
-		result := s.Client.DevicePermissions.AssignInventoryRole(ctx, userScope, map[string]any{
+		result := s.Client.Users.DevicePermissions.AssignInventoryRole(ctx, userScope, map[string]any{
 			"managedObject": change.groupID,
 			"roles":         roleRefs(addIDs),
 		})
@@ -730,9 +731,9 @@ func (s *Syncer) applyInventoryAssignment(ctx context.Context, userScope devicep
 	})
 	roleIDs = append(roleIDs, addIDs...)
 	if len(change.add) > 0 || len(change.remove) > 0 || len(change.duplicates) > 0 {
-		result := s.Client.DevicePermissions.UpdateInventoryRoleAssignment(ctx, devicepermissions.GetInventoryRoleAssignmentOptions{
+		result := s.Client.Users.DevicePermissions.UpdateInventoryRoleAssignment(ctx, devicepermissions.GetInventoryRoleAssignmentOptions{
 			UserScopedOptions: userScope,
-			ID:                change.assignmentID,
+			ID:                strconv.FormatInt(change.assignmentID, 10),
 		}, map[string]any{"roles": roleRefs(roleIDs)})
 		if result.Err != nil {
 			return result.Err

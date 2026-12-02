@@ -48,6 +48,7 @@ var sectionDeclared = map[string]func(m *Manifest) bool{
 	SectionDigitalTwin:           func(m *Manifest) bool { return m.DigitalTwin != nil },
 	SectionSmartFunctions:        func(m *Manifest) bool { return len(m.SmartFunctions) > 0 },
 	SectionDeviceProfiles:        func(m *Manifest) bool { return len(m.DeviceProfiles) > 0 },
+	SectionDeploymentManager:     func(m *Manifest) bool { return m.DeploymentManager.active() },
 	SectionCommands:              func(m *Manifest) bool { return len(m.Commands) > 0 },
 }
 

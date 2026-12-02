@@ -39,6 +39,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 🐙 **GitHub sources**: point any entry at a GitHub repository: assets are pulled from releases (`latest`, a specific tag, or `all`), with the release tag as the version fallback; `linkOnly` mode references download URLs without re-hosting binaries (the default for firmware)
 - 🌐 **HTTP sources**: download files from any http(s) server, such as Artifactory, Nexus or a staging server, with basic authentication from a named source which is declared once and shared by every entry; credentials never follow a redirect to another host
 - 📦 **Cloudsmith sources**: pull packages from Cloudsmith repositories, such as the public thin-edge.io repositories (`thinedge/tedge-release`, `thinedge/tedge-main`, `thinedge/community`), with the name, version, architecture and software type taken from the package metadata; versions are installed by the device's package manager, or link or upload the package
+- 🚀 **Deployment Manager** (private preview): declare deployments (rollout profiles) with their gate configuration, safety conditions and versions, publish drafts and roll back to an earlier version
 - 🧩 **Device profiles**: declare firmware/software/configuration bundles; binary URLs are resolved from the tenant automatically
 - 🎛️ **Tenant options & feature toggles**: set options, enable/disable features, subscribe/unsubscribe microservices and web applications, upload UI extensions and install them into web applications
 - 🚨 **Alarm mapping**: give the alarms of a type a new severity and text (or drop them), with `type`, `severity` and `description` fields instead of raw tenant options
@@ -61,7 +62,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 🔑 **Secret references**: `valueFrom`, `passwordFrom` and `tokenFrom` take secrets from environment variables or generated values, as readable fields which sops leaves unencrypted
 - 🎲 **Generated values**: `${generate:NAME}` creates random values (e.g. initial passwords), stores them in a secrets file (sops encrypted when possible) and masks them in all output
 - 🔒 **SOPS**: manifests encrypted with [SOPS](https://github.com/getsops/sops) (age, PGP, cloud KMS, Vault) are decrypted automatically
-- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, inventory roles, login options, Digital Twin Manager definitions and smart functions)
+- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, inventory roles, login options, Digital Twin Manager definitions, smart functions and Deployment Manager deployments)
 
 ## Installation
 
@@ -167,7 +168,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin; usually given as a positional argument instead (`run tenant.yaml`), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
-| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `commands` |
+| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
 | `--force` | | Replace existing version binaries / configuration files |
 | `--concurrency` | `5` | Concurrent software version uploads (1–20) |
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
@@ -393,6 +394,7 @@ c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 | `loginOptions` | The preferred login mode, the basic authentication restrictions, the OAI-Secure session, and the SSO login option as the discovery URL of its issuer with the client ID, scopes and claim and access mappings (group and application IDs as names). The client secret is never exported: it is replaced by `clientSecretFrom: {env: SSO_CLIENT_SECRET}`. The export notes on stderr when the discovery URL derived from the issuer does not work (some providers, such as Azure AD v1, serve it elsewhere), leaves out an SSO option without issuer, and leaves out `preferred: sso` when there are no access mapping rules (which `validate` requires). A mapped group or application which cannot be read fails the export |
 | `digitalTwin` | The tenant's own property and asset definitions. Library definitions and definitions shared from the enterprise tenant are not exported, and neither are fields the server generates (such as `$schema`) or maintains (such as `lastUpdated`). Other custom fields, such as an asset definition's `icon`, are exported as `fragments` |
 | `smartFunctions` | The deployed Data Preparation rules as [inline rules](#inline-rules), with their code and tests. Drafts and the AI chat history are not exported |
+| `deploymentManager` | **Private preview.** The deployments with their settings, `activeVersion` and versions (drafts included), in the order the versions were created. The gate progress (opened steps, approvals) is left out of the gate configuration. Skipped with a note on stderr when the tenant has no Deployment Manager |
 
 | Flag | Description |
 |------|-------------|
@@ -973,11 +975,13 @@ With `mode: exact`, removing an item from the manifest removes it from the tenan
 | `users[].inventoryRoles` | the user's inventory roles and assignments which are not listed | refused for the user running the sync |
 | `applications[].extensions` | the installed extensions which are not listed | kept when a listed extension can't be resolved |
 | `tenants[].applications` | the subscriptions of the tenant which are not listed | applications owned by the tenant itself, and the credentials application of the [targets](#target-tenants) section |
+| `deploymentManager.deployments` | the deployments which are not listed, with all their versions | |
+| `deploymentManager.deployments[].versions` | the versions of the deployment which are not listed | the active version |
 
 `digitalTwin` has the same `mode` field on the section itself, limited to the definitions tagged `managedBy` (see [Digital Twin Manager definitions](#digital-twin-manager-definitions)).
 
 - **Errors name the form**: an item is `globalRoles[0].permissions[1]` in a plain list and `globalRoles[0].permissions.items[1]` in the object.
-- **`validate` warns** about an exact list without items, since it removes everything (all permissions of a role, all global roles or inventory roles of a user).
+- **`validate` warns** about an exact list without items, since it removes everything (all permissions of a role, all global roles or inventory roles of a user, all deployments).
 - **Dry run**: `--dry` lists what would be removed, marked `not listed, mode exact`. Without an active session it says that unlisted items are removed.
 - **Includes**: the items of all files are merged by key (the later file wins), and `mode` comes from the last file which sets one. A plain list sets no mode, so it adds items to a base file with `mode: exact` without switching exact mode off.
 - **Exports** write plain lists (additive), so applying an export to the same tenant changes nothing.
@@ -2445,6 +2449,8 @@ Instead of an exact `version`, a firmware or software reference can set `version
 | `latest` | The highest version |
 | `latest-N` | The Nth version before the highest, e.g. `latest-1` is the second highest |
 | A semver constraint, e.g. `^1.2`, `~1.6.0`, `">=1.0, <2.0"`, `1.x` | The highest version which matches the constraint |
+| An exact version, e.g. `1.6.2`, `"20260528.1440"` | That version: the one written exactly so, otherwise the one which is equal in semver (`1.6.2` finds `v1.6.2`) |
+| `=<version>`, e.g. `=nightly` | A version which is not semver, written exactly so |
 
 ```yaml
 deviceProfiles:
@@ -2468,6 +2474,71 @@ deviceProfiles:
 - Prereleases (a `-` suffix such as `1.2.0-rc1`) are skipped unless `includePrereleases: true` is set. Package revisions written with a `-` (e.g. `1.2.3-1`) also count as prereleases in semver. With constraints, a prerelease is matched by the release it leads up to: `1.5.0-rc1` matches `^1.0`, and `2.0.0-rc1` does not match `<2.0.0`.
 - `url: none` still selects the version, and only leaves out the url.
 - The profile fails with an error which explains why when no version qualifies.
+
+### Deployment Manager (private preview)
+
+> [!WARNING]
+> The Deployment Manager is in **private preview**. It is not generally available, so it only works in tenants which are subscribed to the `deployment-admin-api` microservice, and its API may still change. This section may change with it. Every run which uses the section prints a note saying so.
+
+The `deploymentManager` section manages the deployments of the Deployment Manager: gated rollouts of firmware, software and configuration to the devices which poll a deployment. A deployment (a rollout profile) is matched by its `key`, and its versions (the API calls them target states) by `version`. Like the other [additive and exact lists](#additive-and-exact-lists), `deployments` is a plain list (deployments which are not listed are never changed) or `{mode: exact, items: [...]}`, which also deletes the deployments which are not listed.
+
+```yaml
+deploymentManager:
+  deployments:
+    - key: linux-fleet              # letters, digits, _ and -
+      name: Linux fleet
+      gateController: stepped
+      priorityResolution: 10000     # only used when the deployment is created
+      gateConfiguration:
+        steps:
+          - id: canary
+            threshold: 1%           # of priorityResolution: 100 here
+            preconditions: [{type: minTimeInStep, value: 1h}]   # or PT1H
+          - id: everyone
+            threshold: 100%         # or the number of priorities: 10000
+      safetyConditions:
+        - {type: MAX_ERROR_RATE, value: 0.05, action: PAUSE}
+      activeVersion: 1.1.0          # publish this draft, or roll back to it
+      versions:
+        - version: 1.0.0
+          modules:
+            - selectionCriteria: []   # every device
+              payload:
+                software:
+                  # from the software repository: the latest 1.x version
+                  # when the version is created (url filled in)
+                  - {name: tedge, softwareType: apt, versionSelector: ^1.0, action: install}
+                  - {name: htop, version: latest, softwareType: apt, action: install}  # as written
+        - version: 1.1.0
+          draft: true
+          modules:
+            - selectionCriteria: [{key: architecture, op: equals, value: arm64}]
+              payload:
+                firmware: {name: core-image, version: "2026.11", url: "https://example.com/core-image.swu"}
+    - key: retired-fleet
+      state: absent                 # deletes the deployment and all its versions
+```
+
+- **Settings** (`name`, `description`, `gateController`, `allowClientSuppliedPriority`, `status`, `statusReason`, `safetyConditions`) are only updated when they are set and differ. `status` is left alone when omitted, so a rollout which the emergency stop service paused stays paused.
+- **Renaming**: a key can not be changed (it also names the `c8y_Deployment_<key>` fragments of the devices), so list the previous keys in `renamedFrom`:
+  ```yaml
+  - key: linux-fleet
+    renamedFrom: [linux-fleet-old]
+  ```
+  When no deployment has `key` but one has a previous key, the deployment is created under the new key with the settings of the old one which the manifest leaves out (description, gate configuration without its progress, safety conditions, priority resolution, status) and with its versions which the manifest doesn't list (copied as they were stored, drafts as drafts). The old active version stays active unless `activeVersion` says otherwise. Then the old deployment is deleted; it is kept when anything of the rename failed. When the new key exists already (for example it was created again by hand), the deployments with a previous key are simply deleted. Several existing previous keys fail as ambiguous. Devices keep the fragments of the old key: they have to poll the new key to take part in the rollout, and they start it again.
+- **`priorityResolution`** can never change after the deployment is created. An existing deployment with another value fails instead of being changed.
+- **Step thresholds** of the `stepped` gate controller can be percentages of `priorityResolution` (`30%`, `12.5%`). They are converted to the number of priorities, rounded to the nearest, with the resolution of the manifest, the existing deployment's (it never changes), or the API default of 10000 for a new deployment. `100%` is always the whole resolution. A plain number is the number of priorities. Other gate controllers get their configuration as it is written.
+- **Precondition durations** of the `stepped` gate controller, such as `minTimeInStep`, can be written as `30s`, `5m`, `1h30m`, `2d` or `1d12h` as well as ISO 8601 (`PT5M`). They are converted to ISO 8601 before the configuration is compared and written.
+- **`gateConfiguration`** belongs to the gate controller, which writes its progress into it (opened steps, approvals). It counts as unchanged while the stored configuration contains the declared values, so the progress is kept. When it differs, the declared configuration replaces the stored one, which can reset the progress. The write is conditional on the revision that was read, so a gate controller writing at the same moment is not overwritten.
+- **Versions** are created in the order listed. A version is published by default and becomes the active version, so the last published version in the list is rolled out. `draft: true` creates a draft, which can still change and is updated when its modules or description differ. A published version is immutable: changing it fails with a hint to add the change as a new version. Modules count as unchanged while the stored modules contain the declared values.
+- **Repository references**: a firmware or software entry of a module payload with a `versionSelector` is looked up in the tenant's repository, like a [device profile](#device-profiles) entry: `latest`, `latest-1` or `^1.6` follow the repository, and an exact version (`"20260528.1440"`, or `=nightly` for a version which is not semver) pins it. The selected version and its url are filled in (an explicit `url` is kept); `version` and `versionSelector` are mutually exclusive. A configuration entry with a `name` and no `url` gets the url of the configuration item with that name and `type`. Other entries are sent as written, e.g. a package with `version: latest` which the device's package manager installs.
+  - References are resolved when a version is created and every time a draft is synced, so a draft follows the repository until it is published.
+  - A published version is immutable and is never resolved again: it keeps what it was published with. When a selector now picks another version, the run says so (`software tedge: 1.7.0 is selected now (published with 1.6.0): add a new version to roll it out`) without changing or failing anything.
+  - The section runs after the software, firmware and configuration sections, so versions can reference items the same manifest syncs.
+- **`activeVersion`** is applied once the versions are created and updated, and before any version is deleted: a draft is published, and a published version is activated again (a rollback). So a run can roll back and delete the version it rolled back from. Publishing and activating reset the rollout clock.
+- **Deleting**: a version with `state: absent` is deleted, except the active version, which fails until another version is active. `versions: {mode: exact, items: [...]}` also deletes the versions which are not listed, but keeps the active one. A deployment with `state: absent` is deleted with all its versions, and so is every deployment which is not listed when `deployments` has `mode: exact` (also one created in the UI or by another tool; an empty exact list deletes them all). The listed deployments are synced first. An absent entry may keep its other fields: they are ignored.
+- The section runs after the repository sections and the device profiles, so modules can use items which the same manifest synced. The service user of [target tenants](#target-tenants) gets the `ROLE_DEPLOYMENT_DEPLOYMENTS_READ` and `ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN` roles.
+- When the API can not be reached (the tenant is not subscribed to `deployment-admin-api`, or the user lacks the roles), every deployment fails with a hint and the other sections still run.
 
 ## Example Output
 
@@ -2669,6 +2740,7 @@ The manifest is validated before it is written, and `--force` overwrites an exis
 │  sync_smartfunctions.go          │  Data Preparation rule packages
 │  sync_certificates.go            │  trust store + revocation lists
 │  sync_profiles.go                │  resolves references to binary URLs
+│  sync_deployment_manager.go      │  deployments + versions (preview)
 └──────────────┬───────────────────┘
                │
         ┌────────────┐

@@ -160,7 +160,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		return
 	}
 	s.extensionCache = nil // the extension or its versions change
-	upload := s.Client.ApplicationVersions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
+	upload := s.Client.Applications.Versions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
 	if upload.Err != nil {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "upload version "+version, upload.Err)
 		return
@@ -444,7 +444,7 @@ func (s *Syncer) alignExtensionTags(ctx context.Context, plugin jsonmodels.UIPlu
 	removed := ""
 	untag := func(changes []tagChange) error {
 		for _, c := range changes {
-			if result := s.Client.ApplicationVersions.Update(ctx, plugin.ID(), c.version, c.keep); result.Err != nil {
+			if result := s.Client.Applications.Versions.Update(ctx, plugin.ID(), c.version, c.keep); result.Err != nil {
 				return fmt.Errorf("remove the tags %s from version %s: %w", strings.Join(c.removed, ", "), c.version, result.Err)
 			}
 			removed += fmt.Sprintf("; tags %s removed from %s", strings.Join(c.removed, ", "), c.version)
@@ -456,7 +456,7 @@ func (s *Syncer) alignExtensionTags(ctx context.Context, plugin jsonmodels.UIPlu
 	}
 	addedDetail := ""
 	if len(added) > 0 {
-		if result := s.Client.ApplicationVersions.Update(ctx, plugin.ID(), version, append(slices.Clone(current), added...)); result.Err != nil {
+		if result := s.Client.Applications.Versions.Update(ctx, plugin.ID(), version, append(slices.Clone(current), added...)); result.Err != nil {
 			return removed, false, fmt.Errorf("add the tags %s to version %s: %w", strings.Join(added, ", "), version, result.Err)
 		}
 		addedDetail = "; tags " + strings.Join(added, ", ") + " added"

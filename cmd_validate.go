@@ -112,6 +112,7 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 	printSectionCount(SectionDigitalTwin, dtmCount)
 	printSectionCount(SectionSmartFunctions, len(manifest.SmartFunctions))
 	printSectionCount(SectionDeviceProfiles, len(manifest.DeviceProfiles))
+	printSectionCount(SectionDeploymentManager, manifest.DeploymentManager.count())
 
 	if !checkSources {
 		printWarnings(append(manifest.ExtensionReferenceWarnings(nil), manifest.UserWarnings()...))

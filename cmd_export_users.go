@@ -91,7 +91,7 @@ func (e *Exporter) deviceGroupNodes(ctx context.Context) ([]deviceGroupNode, err
 // inventoryRoleNames maps the IDs of the inventory roles to their names
 func (e *Exporter) inventoryRoleNames(ctx context.Context) (map[int64]string, error) {
 	names := map[int64]string{}
-	result := e.Client.InventoryRoles.List(ctx, inventoryroles.ListOptions{
+	result := e.Client.UserRoles.Inventory.List(ctx, inventoryroles.ListOptions{
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
 	for role, err := range result.Items() {
@@ -130,7 +130,7 @@ func (e *Exporter) userGlobalRoles(ctx context.Context, userID string) ([]string
 func (e *Exporter) userInventoryRoles(ctx context.Context, userID, userName string, roleNames map[int64]string, index *deviceGroupIndex) ([]InventoryAssignmentSpec, error) {
 	byGroup := map[string]*InventoryAssignmentSpec{}
 	var specs []*InventoryAssignmentSpec
-	result := e.Client.DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
+	result := e.Client.Users.DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
 		UserScopedOptions: devicepermissions.UserScopedOptions{UserID: userID},
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})

@@ -30,8 +30,8 @@ func TestParseVersionSelector(t *testing.T) {
 		"latest-0":  "latest-N requires a positive number",
 		"latest-x":  "latest-N requires a positive number",
 		"latest--1": "latest-N requires a positive number",
-		"newest":    "expected latest, latest-N or a semver constraint",
-		">=one":     "expected latest, latest-N or a semver constraint",
+		"newest":    "expected latest, latest-N, a version, =<version>",
+		">=one":     "expected latest, latest-N, a version, =<version>",
 	}
 	for value, wantErr := range tests {
 		_, err := ParseVersionSelector(value)
@@ -321,4 +321,25 @@ func TestValidateVersionRefs(t *testing.T) {
 	manifest, err := LoadManifest(path)
 	require.NoError(t, err)
 	assert.Equal(t, "latest", manifest.DeviceProfiles[0].Software[1].Version)
+}
+
+func TestVersionSelectorExactVersions(t *testing.T) {
+	repo := versions("1.2.0", "v1.3.0", "nightly", "20260528.1440", "20261104.2250", "2.0.0-rc1")
+	for selector, want := range map[string]string{
+		"20260528.1440": "20260528.1440", // exact, not the latest
+		"1.2.0":         "1.2.0",
+		"1.3.0":         "v1.3.0", // equal in semver
+		"=nightly":      "nightly",
+		"2.0.0-rc1":     "2.0.0-rc1", // asked for exactly: no includePrereleases needed
+	} {
+		parsed, err := ParseVersionSelector(selector)
+		require.NoError(t, err, selector)
+		got, err := parsed.Select(repo, false)
+		require.NoError(t, err, selector)
+		assert.Equal(t, want, got.Version, selector)
+	}
+	parsed, err := ParseVersionSelector("=weekly")
+	require.NoError(t, err)
+	_, err = parsed.Select(repo, false)
+	assert.ErrorContains(t, err, "no version weekly")
 }

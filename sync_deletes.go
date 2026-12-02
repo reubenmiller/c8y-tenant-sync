@@ -133,7 +133,7 @@ func (c *syncUserGroupsCache) contains(ctx context.Context, s *Syncer, groupID s
 }
 
 func (c *syncUserGroupsCache) load(ctx context.Context, s *Syncer) error {
-	current := s.readClient().Users.CurrentUser.Get(ctx)
+	current := s.readClient().Users.Current.Get(ctx)
 	if current.Err != nil {
 		return fmt.Errorf("look up the user running the sync: %w", current.Err)
 	}

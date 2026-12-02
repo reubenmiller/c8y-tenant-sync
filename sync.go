@@ -63,6 +63,7 @@ const (
 	SectionDigitalTwin            = "digitalTwin"
 	SectionSmartFunctions         = "smartFunctions"
 	SectionDeviceProfiles         = "deviceProfiles"
+	SectionDeploymentManager      = "deploymentManager"
 	SectionCommands               = "commands"
 )
 
@@ -73,7 +74,9 @@ const (
 // login options follow the users, so the global roles of SSO access mappings
 // exist and the login changes come after the users who log in;
 // repositories are synced before device profiles so profiles can reference
-// the synced items; custom commands run last so they can build on everything
+// the synced items; the Deployment Manager follows them, so the versions of
+// its deployments can use the items and the deployment-admin-api
+// microservice can be subscribed by the microservices section; custom commands run last so they can build on everything
 // the manifest declares. Device groups are synced before global roles and
 // users so roles and permissions can later be assigned on groups created in
 // the same run. Smart groups follow the device groups; they are flat and
@@ -111,6 +114,7 @@ var SectionOrder = []string{
 	SectionDigitalTwin,
 	SectionSmartFunctions,
 	SectionDeviceProfiles,
+	SectionDeploymentManager,
 	SectionCommands,
 }
 
@@ -548,6 +552,8 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 			err = s.SyncSmartFunctions(ctx, manifest.SmartFunctions)
 		case SectionDeviceProfiles:
 			err = s.SyncDeviceProfiles(ctx, manifest.DeviceProfiles)
+		case SectionDeploymentManager:
+			err = s.SyncDeploymentManager(ctx, manifest.DeploymentManager)
 		case SectionCommands:
 			err = s.SyncCommands(ctx, manifest.Commands)
 		}

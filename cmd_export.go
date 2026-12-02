@@ -41,6 +41,7 @@ var ExportSections = []string{
 	SectionLoginOptions,
 	SectionDigitalTwin,
 	SectionSmartFunctions,
+	SectionDeploymentManager,
 }
 
 // defaultExportSections are the sections exported without --only: all
@@ -103,6 +104,9 @@ The users section is opt-in: it is only exported when it is named in --only.
   definitions shared from the enterprise tenant are not exported)
 - smartFunctions: the deployed Data Preparation rules as inline rules with their code and
   tests (drafts and the AI chat history are not exported)
+- deploymentManager (private preview): the deployments with their settings, active version
+  and versions (drafts included); the gate progress (opened steps, approvals) is left out of
+  the gate configuration. Skipped when the tenant has no Deployment Manager
 
 Review the manifest before applying it to other tenants.`,
 		Example: formatExamples(
@@ -166,7 +170,7 @@ func runExport(ctx context.Context, opts *exportOptions, stdout io.Writer) error
 	}
 
 	content, err := MarshalManifest(manifest, fmt.Sprintf("Exported from tenant %s (%s) on %s",
-		tenantID, client.BaseURL.Host, time.Now().UTC().Format(time.RFC3339)))
+		tenantID, client.BaseURL().Host, time.Now().UTC().Format(time.RFC3339)))
 	if err != nil {
 		return err
 	}
@@ -251,6 +255,7 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, string, error) {
 		{SectionLoginOptions, func() (err error) { manifest.LoginOptions, err = e.loginOptions(ctx); return }},
 		{SectionDigitalTwin, func() (err error) { manifest.DigitalTwin, err = e.digitalTwin(ctx); return }},
 		{SectionSmartFunctions, func() (err error) { manifest.SmartFunctions, err = e.smartFunctions(ctx); return }},
+		{SectionDeploymentManager, func() (err error) { manifest.DeploymentManager, err = exportDeploymentManager(ctx, e.Client); return }},
 	}
 	for _, step := range steps {
 		if !e.enabled(step.section) {
@@ -338,7 +343,7 @@ func (e *Exporter) retentionRules(ctx context.Context) ([]RetentionRuleSpec, err
 // are sorted and the default type "*" is left out.
 func (e *Exporter) inventoryRoles(ctx context.Context) ([]InventoryRoleSpec, error) {
 	var specs []InventoryRoleSpec
-	result := e.Client.InventoryRoles.List(ctx, inventoryroles.ListOptions{
+	result := e.Client.UserRoles.Inventory.List(ctx, inventoryroles.ListOptions{
 		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 	})
 	for role, err := range result.Items() {

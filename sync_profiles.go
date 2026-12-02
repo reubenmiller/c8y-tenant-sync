@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/pagination"
@@ -86,8 +87,8 @@ func (s *Syncer) buildProfileBody(ctx context.Context, spec DeviceProfileSpec) (
 	if spec.Firmware != nil {
 		ref := spec.Firmware
 		version, lookup, err := resolveVersion(ref.Version, ref.VersionSelector, ref.IncludePrereleases,
-			func() ([]repositoryVersion, error) { return s.listFirmwareVersions(ctx, ref.Name) },
-			func() (string, error) { return s.lookupFirmwareVersionURL(ctx, ref.Name, ref.Version) })
+			func() ([]repositoryVersion, error) { return listFirmwareVersions(ctx, s.Client, ref.Name) },
+			func() (string, error) { return lookupFirmwareVersionURL(ctx, s.Client, ref.Name, ref.Version) })
 		if err != nil {
 			return nil, fmt.Errorf("firmware %s (%s): %w", ref.Name, versionLabel(ref.Version, ref.VersionSelector), err)
 		}
@@ -109,8 +110,10 @@ func (s *Syncer) buildProfileBody(ctx context.Context, spec DeviceProfileSpec) (
 		software := make([]map[string]any, 0, len(spec.Software))
 		for _, ref := range spec.Software {
 			version, lookup, err := resolveVersion(ref.Version, ref.VersionSelector, ref.IncludePrereleases,
-				func() ([]repositoryVersion, error) { return s.listSoftwareVersions(ctx, ref.Name, ref.Type) },
-				func() (string, error) { return s.lookupSoftwareVersionURL(ctx, ref.Name, ref.Type, ref.Version) })
+				func() ([]repositoryVersion, error) { return listSoftwareVersions(ctx, s.Client, ref.Name, ref.Type) },
+				func() (string, error) {
+					return lookupSoftwareVersionURL(ctx, s.Client, ref.Name, ref.Type, ref.Version)
+				})
 			if err != nil {
 				return nil, fmt.Errorf("software %s (%s): %w", ref.Name, versionLabel(ref.Version, ref.VersionSelector), err)
 			}
@@ -142,7 +145,7 @@ func (s *Syncer) buildProfileBody(ctx context.Context, spec DeviceProfileSpec) (
 		configs := make([]map[string]any, 0, len(spec.Configuration))
 		for _, ref := range spec.Configuration {
 			url, include, err := profileRefURL(ref.URL, func() (string, error) {
-				return s.lookupConfigurationURL(ctx, ref.Name, ref.Type)
+				return lookupConfigurationURL(ctx, s.Client, ref.Name, ref.Type)
 			})
 			if err != nil {
 				return nil, fmt.Errorf("configuration %s: %w", ref.Name, err)
@@ -176,13 +179,13 @@ func (s *Syncer) buildProfileBody(ctx context.Context, spec DeviceProfileSpec) (
 	return body, nil
 }
 
-func (s *Syncer) lookupFirmwareVersionURL(ctx context.Context, name, version string) (string, error) {
-	firmware := s.Client.Repository.Firmware.Get(ctx, firmwareitems.NewRef().ByName(name), firmwareitems.GetOptions{})
+func lookupFirmwareVersionURL(ctx context.Context, client *api.Client, name, version string) (string, error) {
+	firmware := client.Repository.Firmware.Items.Get(ctx, firmwareitems.ByName(name), firmwareitems.GetOptions{})
 	if firmware.Err != nil {
 		return "", fmt.Errorf("firmware item not found: %w", firmware.Err)
 	}
 
-	versions := s.Client.Repository.Firmware.Versions.List(ctx, firmwareversions.ListOptions{
+	versions := client.Repository.Firmware.Versions.List(ctx, firmwareversions.ListOptions{
 		FirmwareID: firmware.Data.ID(),
 		Version:    version,
 		PaginationOptions: pagination.PaginationOptions{
@@ -198,13 +201,13 @@ func (s *Syncer) lookupFirmwareVersionURL(ctx context.Context, name, version str
 	return "", fmt.Errorf("version not found")
 }
 
-func (s *Syncer) lookupSoftwareVersionURL(ctx context.Context, name, softwareType, version string) (string, error) {
-	software := s.Client.Repository.Software.Get(ctx, softwareitems.NewRef().ByName(name, softwareType), softwareitems.GetOptions{})
+func lookupSoftwareVersionURL(ctx context.Context, client *api.Client, name, softwareType, version string) (string, error) {
+	software := client.Repository.Software.Items.Get(ctx, softwareitems.ByName(name, softwareType), softwareitems.GetOptions{})
 	if software.Err != nil {
 		return "", fmt.Errorf("software item not found: %w", software.Err)
 	}
 
-	versions := s.Client.Repository.Software.Versions.List(ctx, softwareversions.ListOptions{
+	versions := client.Repository.Software.Versions.List(ctx, softwareversions.ListOptions{
 		SoftwareID: software.Data.ID(),
 		Version:    version,
 		PaginationOptions: pagination.PaginationOptions{
@@ -220,8 +223,8 @@ func (s *Syncer) lookupSoftwareVersionURL(ctx context.Context, name, softwareTyp
 	return "", fmt.Errorf("version not found")
 }
 
-func (s *Syncer) lookupConfigurationURL(ctx context.Context, name, configurationType string) (string, error) {
-	result := s.Client.Repository.Configuration.List(ctx, configuration.ListOptions{
+func lookupConfigurationURL(ctx context.Context, client *api.Client, name, configurationType string) (string, error) {
+	result := client.Repository.Configuration.List(ctx, configuration.ListOptions{
 		Name:              name,
 		ConfigurationType: configurationType,
 		PaginationOptions: pagination.PaginationOptions{

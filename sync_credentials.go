@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/authentication"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/microservices"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/model"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/op"
 	"gopkg.in/yaml.v3"
 )
 
@@ -60,7 +62,9 @@ var sectionServiceUserRoles = map[string][]string{
 	SectionDigitalTwin:    {"ROLE_DIGITAL_TWIN_READ", "ROLE_DIGITAL_TWIN_DEFINITIONS_CREATE", "ROLE_DIGITAL_TWIN_DEFINITIONS_UPDATE", "ROLE_DIGITAL_TWIN_DEFINITIONS_ADMIN"},
 	SectionSmartFunctions: {"ROLE_DATA_PREPARATION_RULES_READ", "ROLE_DATA_PREPARATION_RULES_ADMIN", "ROLE_DATA_PREPARATION_DEPLOYMENTS_READ", "ROLE_DATA_PREPARATION_DEPLOYMENTS_ADMIN"},
 	SectionDeviceProfiles: {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
-	SectionCommands:       nil, // shell commands
+	// The roles of the deployment-admin-api microservice (private preview)
+	SectionDeploymentManager: {"ROLE_DEPLOYMENT_DEPLOYMENTS_READ", "ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN"},
+	SectionCommands:          nil, // shell commands
 }
 
 // serviceUserRequiredRoles are the roles of all sections. A run requests
@@ -213,15 +217,17 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		return release, fmt.Errorf("failed to get bootstrap user of credentials application %q: %w", name, bootstrap.Err)
 	}
 
-	bootstrapClient := api.NewClient(api.ClientOptions{
-		BaseURL: s.Client.BaseURL.String(),
+	bootstrapClient, err := api.NewClient(api.ClientOptions{
+		BaseURL: s.Client.BaseURL().String(),
 		Auth: authentication.AuthOptions{
 			Tenant:   bootstrap.Data.Tenant(),
 			Username: bootstrap.Data.Username(),
 			Password: bootstrap.Data.Password(),
 		},
 	})
-	bootstrapClient.UseTenantInUsername = true
+	if err != nil {
+		return release, fmt.Errorf("failed to create a client for the bootstrap user of credentials application %q: %w", name, err)
+	}
 	if s.Requests != nil {
 		s.Requests.ApplyTo(bootstrapClient)
 	}
@@ -268,16 +274,17 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 // ensureCredentialsApplication finds or creates the named placeholder
 // microservice and sets its required roles
 func (s *Syncer) ensureCredentialsApplication(ctx context.Context, name string, roles []string) (appID, selfLink string, err error) {
-	existing, found := s.Client.Microservices.FindFirst(ctx, microservices.ListOptions{Name: name})
-	if existing.Err != nil {
-		return "", "", fmt.Errorf("failed to look up credentials application %q: %w", name, existing.Err)
+	existing, lookupErr := s.Client.Microservices.FindFirst(ctx, microservices.ListOptions{Name: name})
+	found := lookupErr == nil
+	if lookupErr != nil && !errors.Is(lookupErr, op.ErrNotFound) {
+		return "", "", fmt.Errorf("failed to look up credentials application %q: %w", name, lookupErr)
 	}
 
 	rolesUpToDate := false
 	if found {
-		appID = existing.Data.ID()
-		selfLink = existing.Data.Self()
-		rolesUpToDate = stringSetEqual(existing.Data.RequiredRoles(), roles)
+		appID = existing.ID()
+		selfLink = existing.Self()
+		rolesUpToDate = stringSetEqual(existing.RequiredRoles(), roles)
 	} else {
 		app := model.NewMicroservice(name)
 		app.ContextPath = name
@@ -462,7 +469,7 @@ func fetchServiceUsers(ctx context.Context, bootstrapClient *api.Client, name st
 			}
 		}
 
-		result := bootstrapClient.Microservices.CurrentMicroservice.ListUsers(ctx)
+		result := bootstrapClient.Microservices.Current.ListUsers(ctx)
 		if result.Err != nil {
 			return nil, fmt.Errorf("failed to list service users of credentials application %q: %w", name, result.Err)
 		}
@@ -513,7 +520,7 @@ func (s *Syncer) tenantsWithOtherServiceUserRoles(ctx context.Context, targets [
 		if target.Current || target.Auth != nil || !ok {
 			continue
 		}
-		user := s.Client.Users.CurrentUser.Get(api.WithAuth(ctx, auth))
+		user := s.Client.Users.Current.Get(api.WithAuth(ctx, auth))
 		if user.Err != nil {
 			slog.Debug("Could not read the roles of the service user", "tenant", target.TenantID, "err", user.Err)
 			continue

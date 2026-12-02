@@ -63,7 +63,10 @@ func (r Runtime) NewClient(debug bool) (*api.Client, error) {
 		opts.Middleware = append(opts.Middleware, authorizationHeaderMiddleware(r.AuthorizationHeader))
 	}
 
-	client := api.NewClient(opts)
+	client, err := api.NewClient(opts)
+	if err != nil {
+		return nil, err
+	}
 	if debug {
 		client.SetDebug(true)
 	}

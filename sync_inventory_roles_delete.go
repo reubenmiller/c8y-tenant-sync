@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/pagination"
@@ -35,7 +36,7 @@ func (s *Syncer) DeleteInventoryRoles(ctx context.Context) {
 	deletes := s.roleDeletes
 	s.roleDeletes = nil
 	for _, role := range deletes {
-		result := s.Client.InventoryRoles.Delete(ctx, role.id)
+		result := s.Client.UserRoles.Inventory.Delete(ctx, strconv.FormatInt(role.id, 10))
 		if result.Err == nil {
 			s.record(SectionInventoryRoles, role.name, ActionDeleted, "", nil)
 			continue
@@ -72,7 +73,7 @@ func (s *Syncer) inventoryRoleHolders(ctx context.Context, roleID int64) ([]stri
 		if err != nil {
 			return nil, 0, err
 		}
-		assignments := s.Client.DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
+		assignments := s.Client.Users.DevicePermissions.ListInventoryRoleAssignments(ctx, devicepermissions.ListInventoryRoleAssignmentOptions{
 			UserScopedOptions: devicepermissions.UserScopedOptions{UserID: user.ID()},
 			PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
 		})

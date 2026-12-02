@@ -52,6 +52,9 @@ type Manifest struct {
 	// groups through users[].inventoryRoles
 	InventoryRoles []InventoryRoleSpec `yaml:"inventoryRoles" json:"inventoryRoles,omitempty" jsonschema:"description=Inventory roles to create/update/rename/delete (matched by name; roles not listed are never deleted); users get them on device groups through users[].inventoryRoles"`
 	Users          []UserSpec          `yaml:"users" json:"users,omitempty" jsonschema:"description=Users to create/update (or delete with state absent) and give global roles and inventory roles (additive by default: existing roles are never removed unless a user sets inventoryRolesMode exact)"`
+	// GlobalRoleAssignments add or remove global roles on every user
+	// matching a selector
+	GlobalRoleAssignments []GlobalRoleAssignmentSpec `yaml:"globalRoleAssignments" json:"globalRoleAssignments,omitempty" jsonschema:"description=Rules which add global roles to (or remove them from) every user matching a selector, without naming the users: existing users and users created by the users section alike. Applied after the users section, in the order written; roles a rule does not name are never removed"`
 	// LoginOptions configures how users log in (basic, OAI-Secure, SSO)
 	LoginOptions  *LoginOptionsSpec   `yaml:"loginOptions" json:"loginOptions,omitempty" jsonschema:"description=Login options of the tenant: the preferred login mode and the basic and OAI-Secure and single sign-on (SSO) settings; additive: login options are never deleted and the preferred mode is switched last once the new option is checked"`
 	Software      []SoftwareSpec      `yaml:"software" json:"software,omitempty" jsonschema:"description=Software packages to sync into the software repository"`
@@ -2199,6 +2202,7 @@ func (m *Manifest) Validate() error {
 	errs = append(errs, m.DigitalTwin.validate()...)
 	errs = append(errs, m.LoginOptions.validate()...)
 	errs = append(errs, m.LoginOptions.validateGlobalRoles(absentGlobalRoles)...)
+	errs = append(errs, validateGlobalRoleAssignments(m.GlobalRoleAssignments, absentGlobalRoles)...)
 	for i, profile := range m.DeviceProfiles {
 		if profile.Name == "" {
 			errs = append(errs, fmt.Sprintf("deviceProfiles[%d]: name is required", i))

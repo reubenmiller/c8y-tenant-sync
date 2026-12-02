@@ -45,7 +45,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 📜 **Trusted certificates**: upload device CA certificates (PEM/DER) into the trust store (matched by fingerprint, with name/status/auto-registration updated when they differ), plus certificate revocation lists from CSV files, and enabling or disabling the tenant's Cumulocity CA
 - 🗂️ **Device groups**: create the same tree of device groups (regions, sites, production lines, customers) in every tenant, with descriptions and custom fragments
 - 🔍 **Smart groups**: create smart groups whose devices are selected by an inventory query, with their device list table, visibility and custom fragments
-- 👥 **Users & global roles**: create global roles with permissions, create users and give them global roles, additively and idempotently; skip SSO users until their first login and delete offboarded users
+- 👥 **Users & global roles**: create global roles with permissions, create users and give them global roles, additively and idempotently; skip SSO users until their first login and delete offboarded users; add or remove global roles on every user matching a rule (for example "every admin is also an auditor") without naming them
 - 🚪 **Login options**: choose the preferred login mode (OAI-Secure, basic or single sign-on) and configure basic restrictions, OAI-Secure sessions and SSO generated from a provider's OpenID Connect discovery URL, with safeguards against locking anyone out
 - 🏭 **Inventory roles**: define inventory roles (permissions on alarms, operations, measurements, ...) and give users these roles on specific device groups, for least-privilege access per site; opt in per user to make the listed roles their exact inventory access
 - 📡 **SmartREST 2.0 templates**: sync template collections from JSON files exported by the platform, matched by external identity, updated only when the templates differ (order-insensitive)
@@ -165,7 +165,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `-f`, `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin (also accepted as a positional argument), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
-| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `commands` |
+| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `commands` |
 | `--force` | | Replace existing version binaries / configuration files |
 | `--concurrency` | `5` | Concurrent software version uploads (1–20) |
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
@@ -1404,6 +1404,73 @@ globalRoles:
 - A global role of the user running the sync is never deleted, so the sync cannot remove its own permissions. Such an entry fails with `refusing to delete a global role of the user running the sync`.
 - The delete runs **after the `users` section**, see [Removing what a manifest created](#removing-what-a-manifest-created). A dry run shows `delete after the users section`.
 
+#### Assigning global roles by rule
+
+`users[].globalRoles` gives roles to users the manifest names. The `globalRoleAssignments` section gives roles to (or takes them from) every user who matches a rule, without naming them: users who already exist in the tenant (created by hand, by SSO or by an earlier run) and users which the `users` section creates in the same run alike.
+
+```yaml
+globalRoleAssignments:
+  - name: admins are auditors          # unique label, shown in the report
+    users:
+      hasGlobalRole: [admins]
+    add: [Auditors]
+
+  - name: staff can read
+    users:
+      email: ["*@example.com"]
+      enabled: true
+      exclude: ["svc-*"]
+    add: [readers]
+
+  - name: move to new operators
+    users:
+      hasGlobalRole: [Legacy operators]
+    add: [Operators]
+    remove: [Legacy operators]
+    maxUsers: 50                       # fail instead of changing more users
+```
+
+A rule has a `users` selector and at least one of `add` and `remove`. All criteria of a selector must match, and any value of a list may match. `users: {}` selects every user.
+
+| Criterion | Selects users who |
+| --- | --- |
+| `hasGlobalRole` | have any of the global roles |
+| `hasAllGlobalRoles` | have all of the global roles |
+| `lacksGlobalRole` | have none of the global roles |
+| `userName` | have a userName matching any of the glob patterns |
+| `email` | have an email matching any of the glob patterns |
+| `enabled` | have this account state |
+| `declared` | are (`true`) or are not (`false`) entries of the `users` section |
+| `exclude` | do **not** have a userName matching any of the glob patterns |
+
+Glob patterns use `*`, `?` and `[...]` (`[!...]` negates) and ignore case, and they match the whole value: `*@example.com` does not match `jdoe@example.com.evil`.
+
+How rules are applied:
+
+- The section runs right after `users`, so it sees the users created and the global roles assigned there, and the global roles created by `globalRoles`.
+- Rules apply **in the order they are written**, so a rule sees what the rules before it changed: with the rules above, a later rule with `hasGlobalRole: [Auditors]` also selects the admins. Each rule is applied once. Only the difference to the tenant is written, so a role which one rule adds and a later rule removes again is not touched, and a second run reports every rule as `unchanged`.
+- Roles a rule does not name are never removed.
+- Every global role a rule names (in the selector, `add` or `remove`) must exist in the tenant or be declared in `globalRoles`. An unknown name fails the rule with a suggestion, so a typo cannot quietly select nobody (or, with `lacksGlobalRole`, everybody). A global role with `state: absent` can not be added, but it can be removed and used in the selector: it is deleted after this section.
+
+Safeguards:
+
+- Device users (`device_*`) and microservice service users are never selected, and neither are users with `state: absent` in the `users` section.
+- Roles are never removed from the user running the sync. Before a rule removes roles, that user is looked up, and the rule fails when it cannot be.
+- A rule never removes a role which the user's own `users` entry lists in `globalRoles`: the `users` section would add it back on every run. The report says `kept ... listing it in users[].globalRoles`.
+- A rule which would leave no enabled user with `admins` fails.
+- With `maxUsers`, a rule which would change more users fails. Use it with `remove`, to catch a selector which is wider than intended.
+
+A rule which fails changes nothing, and the rules after it still run. The report has one line per rule, with the number of matching users and the users changed per role (the first 10 names, then a count):
+
+```text
+  ↻ [globalRoleAssignments] admins are auditors (updated): 3 users matched; added Auditors to 2 (jdoe@example.com, ops-lead@example.com)
+  ✓ [globalRoleAssignments] staff can read (unchanged): 41 users matched
+```
+
+A dry run (`--dry`) reads the users and their global roles and reports the same lines with `add` and `remove`, without writing. It includes the users the `users` section would create and the roles it would give them, and the global roles `globalRoles` would create. Without an active session, it lists each rule's `add` and `remove` without comparing them.
+
+Users created by SSO are matched like any other user. If the SSO access mapping is applied on every login, Cumulocity may reset their global roles at the next login, and the next sync gives them back. For roles which depend on the identity provider's claims, use the [access mappings](#login-options) instead.
+
 To start from the users of an existing tenant, `export --only users` writes them with `ifMissing: skip` and their global and inventory roles, see [Exporting users](#exporting-users).
 
 A dry run (`--dry`) reads the users of the tenant and reports what a real run would change, without writing anything: `create user` for a missing user, the profile fields to update, the global roles to assign, and the inventory roles to add (and, with `inventoryRolesMode: exact`, to remove) per device group. A user who is already in the desired state is `unchanged`. A missing user with `ifMissing: skip` is `skipped`, a missing user with `ifMissing: fail` fails, and a user with `state: absent` shows `delete` (or `unchanged` when it does not exist).
@@ -1548,7 +1615,7 @@ The deletes run in one run, in an order where nothing is deleted while it is sti
 3. global roles;
 4. device groups, children first.
 
-Steps 2 to 4 run after the `users` section. With `--only`, they run after the last of these four sections which `--only` selects, for example right after `deviceGroups` with `--only deviceGroups`. A second run of the same manifest reports every entry as `unchanged: absent`.
+Steps 2 to 4 run after the `users` section, and after `globalRoleAssignments` when the manifest has it, so its rules can still select users by a global role which is about to be deleted. With `--only`, they run after the last of these sections which `--only` selects, for example right after `deviceGroups` with `--only deviceGroups`. A second run of the same manifest reports every entry as `unchanged: absent`.
 
 Only empty device groups are deleted, so devices assigned to a group must be moved or deleted first.
 

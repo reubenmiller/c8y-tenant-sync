@@ -276,6 +276,9 @@ type dryRunPending struct {
 	removedRoles map[string]bool
 	// deviceGroups by path and by name
 	deviceGroups map[string]bool
+	// users the users section would create or change, by lower-case
+	// userName
+	users map[string]pendingUser
 }
 
 // pending returns the objects a dry run would create in the active target

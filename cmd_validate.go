@@ -99,6 +99,7 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 	printSectionCount(SectionGlobalRoles, len(manifest.GlobalRoles))
 	printSectionCount(SectionInventoryRoles, len(manifest.InventoryRoles))
 	printSectionCount(SectionUsers, len(manifest.Users))
+	printSectionCount(SectionGlobalRoleAssignments, len(manifest.GlobalRoleAssignments))
 	loginCount := 0
 	if manifest.LoginOptions != nil {
 		loginCount = 1

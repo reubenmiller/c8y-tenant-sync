@@ -23,7 +23,7 @@ func (s *Syncer) syncTargetOwnedApplications(ctx context.Context, specs []Applic
 		for _, spec := range specs {
 			detail := "subscribe the application owned by the target tenant"
 			if spec.Source != nil {
-				detail = "create a copy owned by the target tenant if missing, upload the source when its version differs, then subscribe"
+				detail = "create a copy owned by the target tenant if missing, upload the source when its version differs, then subscribe" + plannedApplicationIdentity(spec)
 			}
 			s.record(SectionApplications, spec.Name, ActionPlanned, detail, nil)
 			if !spec.Extensions.IsZero() {

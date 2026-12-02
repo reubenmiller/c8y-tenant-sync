@@ -188,6 +188,9 @@ type Syncer struct {
 	appSelfLinks map[string]string
 	// appOwners caches the owner tenant of applications by name
 	appOwners map[string]string
+	// appRenames holds the former name of the web applications renamed in
+	// this run (by the cache key of their self link)
+	appRenames map[string]string
 	// extensionsDone and appExtensionsDone hold the extensions uploaded and
 	// the applications whose extensions were installed, which happens once
 	// per run in the tenant running the sync (not once per target)

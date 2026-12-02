@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/applications"
@@ -82,6 +83,28 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 		return "", false
 	}
 
+	// An application found only under a previous name is renamed, so a
+	// rename does not create a second application
+	previous, previousNames, err := s.previousHostedApplications(ctx, spec, owner)
+	if err != nil {
+		s.record(SectionApplications, spec.Name, ActionFailed, "lookup", err)
+		return "", false
+	}
+	renamedFrom := ""
+	switch {
+	case own != nil && len(previous) > 0:
+		s.record(SectionApplications, spec.Name, ActionFailed, "",
+			fmt.Errorf("ambiguous web application: applications named %q and %s (renamedFrom) both exist; delete the application which is no longer needed, or remove renamedFrom to keep both", spec.Name, quoteJoin(previousNames)))
+		return "", false
+	case len(previous) > 1:
+		s.record(SectionApplications, spec.Name, ActionFailed, "",
+			fmt.Errorf("ambiguous web application: applications named %s (renamedFrom) all exist; delete all but the one to rename", quoteJoin(previousNames)))
+		return "", false
+	case len(previous) == 1:
+		own = previous[0]
+		renamedFrom = previousNames[0]
+	}
+
 	// List the source without downloading to read the version
 	probe := *s.Resolver
 	probe.SkipDownload = true
@@ -98,9 +121,25 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 	desiredVersion := archiveVersion(listed[0])
 
 	description := desiredDescription(spec, foreign)
-	descriptionNote := ""
+	changeNote := ""
 	currentVersion := ""
 	if own != nil {
+		// Rename the application and keep an explicit key and context path
+		// in sync
+		if body, changes := applicationIdentityChanges(spec, own, renamedFrom); len(body) > 0 {
+			if err := s.Client.Applications.Update(ctx, own.ID(), body).Err; err != nil {
+				s.record(SectionApplications, spec.Name, ActionFailed, "update name, key or context path", err)
+				return "", false
+			}
+			changeNote = strings.Join(changes, "; ")
+			if renamedFrom != "" {
+				if s.appRenames == nil {
+					s.appRenames = map[string]string{}
+				}
+				s.appRenames[cacheKey] = renamedFrom
+			}
+		}
+
 		// An explicit description is kept in sync; an inherited one only
 		// fills in a missing description
 		current := own.Get("description").String()
@@ -109,7 +148,7 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 				s.record(SectionApplications, spec.Name, ActionFailed, "update description", err)
 				return "", false
 			}
-			descriptionNote = describeDescription(spec, foreign)
+			changeNote = joinNotes(changeNote, describeDescription(spec, foreign))
 		}
 
 		currentVersion = own.Get("manifest.version").String()
@@ -121,9 +160,9 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 				detail = "binary upload skipped (no version in the source; use --force to re-upload)"
 			}
 			action := ActionUnchanged
-			if descriptionNote != "" {
+			if changeNote != "" {
 				action = ActionUpdated
-				detail = descriptionNote + "; " + detail
+				detail = changeNote + "; " + detail
 			}
 
 			// Binaries are otherwise only rotated after an upload, so also
@@ -188,7 +227,7 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 			s.record(SectionApplications, spec.Name, ActionFailed, "update description", err)
 			return "", false
 		}
-		descriptionNote = describeDescription(spec, foreign)
+		changeNote = describeDescription(spec, foreign)
 	}
 
 	detail := ""
@@ -206,8 +245,8 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 	default:
 		detail = "re-uploaded " + files[0].Filename
 	}
-	if descriptionNote != "" {
-		detail += "; " + descriptionNote
+	if changeNote != "" {
+		detail += "; " + changeNote
 	}
 	if deleted, _ := result.Meta["deletedBinaries"].([]string); len(deleted) > 0 {
 		detail += fmt.Sprintf("; deleted %d old binaries", len(deleted))
@@ -244,6 +283,70 @@ func describeDescription(spec ApplicationSpec, foreign *jsonmodels.Application) 
 		return "description inherited from the application of tenant " + foreign.Get("owner.tenant.id").String()
 	}
 	return "description updated"
+}
+
+// joinNotes joins the non-empty notes of a result detail
+func joinNotes(notes ...string) string {
+	var out []string
+	for _, note := range notes {
+		if note != "" {
+			out = append(out, note)
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+// previousHostedApplications returns the web applications owned by the owner
+// tenant under a previous name of the entry (renamedFrom), and those names
+func (s *Syncer) previousHostedApplications(ctx context.Context, spec ApplicationSpec, owner string) ([]*jsonmodels.Application, []string, error) {
+	var found []*jsonmodels.Application
+	var names []string
+	for _, name := range spec.RenamedFrom {
+		if name == spec.Name || slices.Contains(names, name) {
+			continue
+		}
+		app, _, err := s.hostedApplicationsByName(ctx, name, owner)
+		if err != nil {
+			return nil, nil, err
+		}
+		if app != nil {
+			found = append(found, app)
+			names = append(names, name)
+		}
+	}
+	return found, names, nil
+}
+
+// applicationIdentityChanges returns the update which renames an existing
+// web application found under a previous name and sets the key and context
+// path of the entry when they are set and differ, together with a
+// description of each change. Nothing is changed for a key or context path
+// which the entry leaves out.
+func applicationIdentityChanges(spec ApplicationSpec, app *jsonmodels.Application, renamedFrom string) (map[string]any, []string) {
+	body := map[string]any{}
+	var changes []string
+	if renamedFrom != "" {
+		body["name"] = spec.Name
+		changes = append(changes, fmt.Sprintf("renamed from %q", renamedFrom))
+	}
+	if current := app.Get("key").String(); spec.Key != "" && spec.Key != current {
+		body["key"] = spec.Key
+		changes = append(changes, fmt.Sprintf("key %q -> %q", current, spec.Key))
+	}
+	if current := app.Get("contextPath").String(); spec.ContextPath != "" && spec.ContextPath != current {
+		body["contextPath"] = spec.ContextPath
+		changes = append(changes, fmt.Sprintf("context path %q -> %q", current, spec.ContextPath))
+	}
+	return body, changes
+}
+
+// plannedApplicationIdentity is the part of a dry-run detail which describes
+// the rename of an application found only under a previous name
+func plannedApplicationIdentity(spec ApplicationSpec) string {
+	if len(spec.RenamedFrom) == 0 {
+		return ""
+	}
+	return "; rename from " + quoteJoin(spec.RenamedFrom) + " when found only under a previous name"
 }
 
 // setDescription sets the description of an application

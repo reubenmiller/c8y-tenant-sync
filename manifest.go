@@ -590,13 +590,19 @@ type ApplicationSpec struct {
 	// tenant (and never created/uploaded, even when a source is given).
 	Subscribed *bool `yaml:"subscribed" json:"subscribed,omitempty" jsonschema:"description=Desired subscription state (defaults to true when omitted); false unsubscribes the application from the target tenant"`
 
-	// Key used when creating the application (defaults to
-	// <name>-application-key, prefixed with the tenant ID when an
-	// application of the same name owned by another tenant exists)
-	Key string `yaml:"key" json:"key,omitempty" jsonschema:"description=With a source: application key used when creating the application (defaults to <name>-application-key; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID)"`
+	// Key of the application (defaults to <name>-application-key, prefixed
+	// with the tenant ID when an application of the same name owned by
+	// another tenant exists). When set, it is kept in sync on every run.
+	Key string `yaml:"key" json:"key,omitempty" jsonschema:"description=With a source: application key (defaults to <name>-application-key when it is created; for a tenant-owned copy of a built-in web application it is prefixed with the tenant ID). When set\\, it is also kept in sync on every run"`
 
-	// ContextPath used when creating the application (defaults to the name)
-	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=With a source: context path used when creating the application (defaults to the name)"`
+	// ContextPath of the application (defaults to the name). When set, it is
+	// kept in sync on every run.
+	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=With a source: context path of the application (defaults to the name when it is created). When set\\, it is also kept in sync on every run\\, so changing it moves the existing application to the new context path"`
+
+	// RenamedFrom are previous names of the application: a tenant-owned
+	// application found only under a previous name is renamed instead of
+	// creating a second application
+	RenamedFrom []string `yaml:"renamedFrom" json:"renamedFrom,omitempty" jsonschema:"description=With a source: previous names of the application. When the owner tenant has no web application with the name but exactly one with a previous name\\, that application is renamed in place (keeping its binaries\\, extensions and subscriptions) instead of creating a second one; fails as ambiguous when both the name and a previous name exist,example=my-old-app"`
 
 	// Description of an application with a source. Defaults to the
 	// description of the application it replaces
@@ -2117,6 +2123,22 @@ func (m *Manifest) Validate() error {
 		if app.Description != "" && app.Source == nil {
 			errs = append(errs, fmt.Sprintf("applications[%d]: description requires a source", i))
 		}
+		if len(app.RenamedFrom) > 0 && app.Source == nil {
+			errs = append(errs, fmt.Sprintf("applications[%d]: renamedFrom requires a source", i))
+		}
+		previousNames := make(map[string]bool, len(app.RenamedFrom))
+		for j, previous := range app.RenamedFrom {
+			prefix := fmt.Sprintf("applications[%d].renamedFrom[%d]", i, j)
+			switch {
+			case strings.TrimSpace(previous) == "":
+				errs = append(errs, prefix+": previous name must not be empty")
+			case previous == app.Name:
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is the name of the application", prefix, previous))
+			case previousNames[previous]:
+				errs = append(errs, fmt.Sprintf("%s: duplicate previous name %q", prefix, previous))
+			}
+			previousNames[previous] = true
+		}
 		if app.KeepBinaries < 0 {
 			errs = append(errs, fmt.Sprintf("applications[%d]: keepBinaries must not be negative", i))
 		} else if app.KeepBinaries > 0 && app.Source == nil {
@@ -2149,6 +2171,7 @@ func (m *Manifest) Validate() error {
 			seen[ext.Name] = true
 		}
 	}
+	errs = append(errs, validateApplicationRenames(m.Applications)...)
 	errs = append(errs, validateDeviceGroups("deviceGroups", m.DeviceGroups, false)...)
 	absentGroupPaths, absentGroupNames := absentDeviceGroups(m.DeviceGroups)
 	errs = append(errs, validateSmartGroups(m.SmartGroups)...)
@@ -2543,4 +2566,32 @@ func (s *SoftwareSpec) TypeMappings() []TypeMapping {
 		})
 	}
 	return mappings
+}
+
+// validateApplicationRenames checks that a previous name of a web
+// application is not declared as an application of its own, nor is the
+// previous name of two applications
+func validateApplicationRenames(apps []ApplicationSpec) []string {
+	var errs []string
+	names := make(map[string]bool, len(apps))
+	for _, app := range apps {
+		names[app.Name] = true
+	}
+	renamedTo := map[string]string{}
+	for i, app := range apps {
+		for j, previous := range app.RenamedFrom {
+			if strings.TrimSpace(previous) == "" || previous == app.Name {
+				continue
+			}
+			prefix := fmt.Sprintf("applications[%d].renamedFrom[%d]", i, j)
+			if names[previous] {
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is also declared as an application", prefix, previous))
+			}
+			if other, ok := renamedTo[previous]; ok && other != app.Name {
+				errs = append(errs, fmt.Sprintf("%s: previous name %q is also a previous name of %q", prefix, previous, other))
+			}
+			renamedTo[previous] = app.Name
+		}
+	}
+	return errs
 }

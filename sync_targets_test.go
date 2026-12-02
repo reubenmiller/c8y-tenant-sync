@@ -102,3 +102,23 @@ func TestResolveTargetsMatchesTheCurrentTenantByDomain(t *testing.T) {
 	}
 	assert.Empty(t, f.Requests(http.MethodGet, "/tenant/tenants"), "no tenant lookup by domain")
 }
+
+func TestTargetDescription(t *testing.T) {
+	testCases := []struct {
+		name   string
+		target Target
+		want   string
+	}{
+		{name: "id only", target: Target{TenantID: "t1"}, want: "t1"},
+		{name: "implicit current", target: Target{Current: true}, want: "current"},
+		{name: "domain and company", target: Target{TenantID: "t1", Domain: "acme.example.com", Company: "Acme Corp"}, want: "t1 (acme.example.com, Acme Corp)"},
+		{name: "company same as domain", target: Target{TenantID: "t1", Domain: "acme.example.com", Company: "acme.example.com"}, want: "t1 (acme.example.com)"},
+		{name: "current tenant", target: Target{TenantID: "t1", Domain: "acme.example.com", Current: true}, want: "t1 (acme.example.com, current tenant)"},
+		{name: "dry run placeholder", target: Target{TenantID: "current tenant", Current: true}, want: "current tenant"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.target.Description())
+		})
+	}
+}

@@ -193,6 +193,17 @@ microservices:
   #   source:
   #     http: {from: staging, path: my-service/1.4.0/my-service-1.4.0.zip}
 
+  # Several variants of one microservice: entries with the same source and
+  # their own name and manifest. The zip is downloaded once per run. All but
+  # one subscribed variant need their own contextPath
+  # - name: my-engine-small
+  #   source: {path: ./build/my-engine-1.0.0.zip}
+  #   manifest: {resources: {cpu: "1", memory: 1Gi}}
+  # - name: my-engine-large
+  #   contextPath: my-engine-large
+  #   source: {path: ./build/my-engine-1.0.0.zip}
+  #   manifest: {resources: {cpu: "4", memory: 8Gi}, replicas: 2}
+
 # Upload UI extensions (plugin packages) into the tenant running the sync. A
 # version is only uploaded when it is not on the extension yet (the version
 # comes from the archive filename, the release tag or the cumulocity.json).

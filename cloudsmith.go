@@ -404,8 +404,15 @@ func (r *SourceResolver) cloudsmithFile(owner, repo string, source *CloudsmithSo
 	return file, nil
 }
 
-// downloadURL downloads a public URL to a file
+// downloadURL downloads a public URL to a file (once per run)
 func (r *SourceResolver) downloadURL(source, dir, path string) error {
+	return r.downloads.once(path, func() error {
+		return r.downloadURLTo(source, dir, path)
+	})
+}
+
+// downloadURLTo downloads a public URL to a file
+func (r *SourceResolver) downloadURLTo(source, dir, path string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

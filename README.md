@@ -1209,6 +1209,42 @@ microservices:
       replicas: 3
 ```
 
+#### Several variants of one microservice
+
+One zip can be deployed as several microservices, for example a small and a large variant of the same engine. Each variant is its own entry with the same `source` and its own `name` and `manifest`:
+
+```yaml
+microservices:
+  - name: my-engine-small
+    source:
+      github: {repo: acme/my-engine, assets: ["my-engine-*.zip"]}
+    manifest:
+      resources: {cpu: "1", memory: 1Gi}
+
+  - name: my-engine-large
+    contextPath: my-engine-large
+    source:
+      github: {repo: acme/my-engine, assets: ["my-engine-*.zip"]}
+    manifest:
+      resources: {cpu: "4", memory: 8Gi}
+      replicas: 2
+```
+
+A file is downloaded once per run, so the variants share one download of the zip (also when the manifest is applied to several target tenants). Each variant is compared, created and uploaded on its own, with its own manifest overrides.
+
+The variants share the context path of the shipped `cumulocity.json` unless an entry sets its own `contextPath`. The `contextPath` of an entry is used when the microservice is created, and replaces a different `contextPath` declared in the shipped manifest of the uploaded zip:
+
+```
+  ✚ [microservices] my-engine-large (created): created and uploaded my-engine-1.4.0.zip with context path my-engine-large
+```
+
+Two subscribed microservices can't share a context path, so validation rejects subscribed variants (entries with the same `source`) when more than one of them leaves `contextPath` out, and two subscribed microservices with the same `contextPath`:
+
+```
+invalid manifest:
+  - microservices "my-engine-small", "my-engine-large": variants of the same source share the context path of the shipped manifest; set a different contextPath on all but one of them
+```
+
 #### Web applications from releases (cloning built-in applications)
 
 An `applications` entry with a `source` keeps a web application, owned by the tenant running the sync, at the version of its source. This is how a tenant clones a built-in application such as Device Management and keeps the clone up to date with the releases published at [Cumulocity-IoT/devicemanagement](https://github.com/Cumulocity-IoT/devicemanagement/releases):

@@ -530,8 +530,10 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 
 	uploadPath := files[0].Path
 	overrides := ""
+	var desired map[string]any
 	if entry.manifest != nil {
-		desired, err := s.overriddenManifest(entry, files[0])
+		var err error
+		desired, err = s.overriddenManifest(entry, files[0])
 		if err != nil {
 			return "", false
 		}
@@ -554,7 +556,15 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 				return "", false
 			}
 		}
-
+		overrides = " with manifest overrides"
+	}
+	if patched, ok := contextPathManifest(entry, files[0], desired); ok {
+		if desired == nil {
+			overrides = " with context path " + entry.context
+		}
+		desired = patched
+	}
+	if desired != nil {
 		dir, err := os.MkdirTemp("", "tenant-sync-manifest-*")
 		if err != nil {
 			s.record(entry.section, entry.name, ActionFailed, "apply manifest overrides", err)
@@ -566,7 +576,6 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 			s.record(entry.section, entry.name, ActionFailed, "apply manifest overrides", err)
 			return "", false
 		}
-		overrides = " with manifest overrides"
 	}
 
 	if !exists {
@@ -661,6 +670,33 @@ func (s *Syncer) overriddenManifest(entry appEntry, file ResolvedFile) (map[stri
 		return nil, err
 	}
 	return desired, nil
+}
+
+// contextPathManifest returns the manifest to upload with the contextPath of
+// the entry, when the entry sets one and the manifest (desired, or else the
+// one shipped in the zip) declares another: variants of one microservice
+// would otherwise share the shipped context path. ok is false when nothing
+// needs to change.
+func contextPathManifest(entry appEntry, file ResolvedFile, desired map[string]any) (map[string]any, bool) {
+	if entry.section != SectionMicroservices || entry.context == "" {
+		return nil, false
+	}
+	manifest := desired
+	if manifest == nil {
+		// A zip without a readable manifest is uploaded as it is, and the
+		// platform decides
+		shipped, err := readZipManifest(file.Path)
+		if err != nil {
+			return nil, false
+		}
+		manifest = shipped
+	}
+	declared, _ := manifest["contextPath"].(string)
+	if declared == "" || declared == entry.context {
+		return nil, false
+	}
+	manifest["contextPath"] = entry.context
+	return manifest, true
 }
 
 // FeatureMicroserviceHosting is the feature application which allows a tenant

@@ -54,6 +54,7 @@ const (
 	SectionGlobalRoles            = "globalRoles"
 	SectionInventoryRoles         = "inventoryRoles"
 	SectionUsers                  = "users"
+	SectionGlobalRoleAssignments  = "globalRoleAssignments"
 	SectionLoginOptions           = "loginOptions"
 	SectionSoftware               = "software"
 	SectionFirmware               = "firmware"
@@ -101,6 +102,7 @@ var SectionOrder = []string{
 	SectionGlobalRoles,
 	SectionInventoryRoles,
 	SectionUsers,
+	SectionGlobalRoleAssignments,
 	SectionLoginOptions,
 	SectionSoftware,
 	SectionFirmware,
@@ -502,6 +504,8 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 			err = s.SyncInventoryRoles(ctx, manifest.InventoryRoles)
 		case SectionUsers:
 			err = s.SyncUsers(ctx, manifest.Users)
+		case SectionGlobalRoleAssignments:
+			err = s.SyncGlobalRoleAssignments(ctx, manifest.GlobalRoleAssignments, manifest.GlobalRoles, manifest.Users)
 		case SectionLoginOptions:
 			err = s.SyncLoginOptions(ctx, manifest.LoginOptions)
 		case SectionSoftware:

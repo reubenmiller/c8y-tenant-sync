@@ -46,6 +46,8 @@ var sectionServiceUserRoles = map[string][]string{
 	SectionInventoryRoles: {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
 	// Users are also assigned inventory roles on device groups
 	SectionUsers: {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN", "ROLE_INVENTORY_READ"},
+	// Rules list the users and change their global roles
+	SectionGlobalRoleAssignments: {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
 	// The login options API accepts ROLE_TENANT_MANAGEMENT_ADMIN (as well as
 	// ROLE_TENANT_ADMIN, which is deliberately not requested); SSO access
 	// mappings reference global roles and applications by name

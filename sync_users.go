@@ -234,6 +234,7 @@ func (s *Syncer) SyncUsers(ctx context.Context, specs []UserSpec) error {
 			s.deleteUser(ctx, spec, plan)
 		case s.DryRun:
 			s.recordUserPlan(spec, plan)
+			s.recordPendingUser(spec, plan)
 		default:
 			s.applyUserPlan(ctx, spec, plan, groupIDs)
 		}
@@ -384,6 +385,17 @@ var errSyncUserExact = errors.New("refusing to use mode exact for the global rol
 // refuse returns refusal when the user is the one running the sync (or an
 // error when that user cannot be determined)
 func (c *syncUserCache) refuse(ctx context.Context, s *Syncer, userID, userName string, refusal error) error {
+	if err := c.load(ctx, s); err != nil {
+		return err
+	}
+	if isSameUser(userID, c.id) || isSameUser(userName, c.id) || isSameUser(userName, c.userName) {
+		return refusal
+	}
+	return nil
+}
+
+// load looks up the user running the sync (once)
+func (c *syncUserCache) load(ctx context.Context, s *Syncer) error {
 	if !c.loaded {
 		c.loaded = true
 		current := s.readClient().Users.CurrentUser.Get(ctx)
@@ -393,13 +405,7 @@ func (c *syncUserCache) refuse(ctx context.Context, s *Syncer, userID, userName 
 			c.id, c.userName = current.Data.ID(), current.Data.UserName()
 		}
 	}
-	if c.err != nil {
-		return c.err
-	}
-	if isSameUser(userID, c.id) || isSameUser(userName, c.id) || isSameUser(userName, c.userName) {
-		return refusal
-	}
-	return nil
+	return c.err
 }
 
 // isSameUser compares user names or IDs (Cumulocity user IDs are the user

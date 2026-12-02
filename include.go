@@ -681,6 +681,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	out.GlobalRoles = mergeByKey(base.GlobalRoles, over.GlobalRoles, func(g GlobalRoleSpec) string { return g.Name })
 	out.InventoryRoles = mergeByKey(base.InventoryRoles, over.InventoryRoles, func(r InventoryRoleSpec) string { return r.Name })
 	out.Users = mergeByKey(base.Users, over.Users, func(u UserSpec) string { return u.Username })
+	out.GlobalRoleAssignments = mergeByKey(base.GlobalRoleAssignments, over.GlobalRoleAssignments, func(g GlobalRoleAssignmentSpec) string { return g.Name })
 	out.DeviceProfiles = mergeByKey(base.DeviceProfiles, over.DeviceProfiles, func(p DeviceProfileSpec) string { return p.Name })
 	out.Commands = mergeByKey(base.Commands, over.Commands, func(c CommandGroupSpec) string { return c.Name })
 

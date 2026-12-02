@@ -67,8 +67,10 @@ type Manifest struct {
 	SmartFunctions []SmartFunctionSpec `yaml:"smartFunctions" json:"smartFunctions,omitempty" jsonschema:"description=Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code, configuration or tests differ"`
 
 	DeviceProfiles []DeviceProfileSpec `yaml:"deviceProfiles" json:"deviceProfiles,omitempty" jsonschema:"description=Device profiles referencing firmware/software/configuration in the tenant"`
-	Commands       []CommandGroupSpec  `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
-	Hooks          HooksSpec           `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
+	// DeploymentManager is in private preview (deploymentManagerPreviewNote)
+	DeploymentManager *DeploymentManagerSpec `yaml:"deploymentManager" json:"deploymentManager,omitempty" jsonschema:"description=Deployment Manager (private preview: not generally available; the tenant must be subscribed to the deployment-admin-api microservice\\, and this section may change with the API): deployments (rollout profiles) with their versions (target states)\\, matched by key and version"`
+	Commands          []CommandGroupSpec     `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
+	Hooks             HooksSpec              `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
 
 	// IncludedFiles are the files merged via include, relative to the
 	// manifest directory where possible (set by LoadManifestWith)
@@ -2203,6 +2205,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 	errs = append(errs, validateSmartFunctions(m.SmartFunctions)...)
+	errs = append(errs, validateDeploymentManager(m.DeploymentManager)...)
 	errs = append(errs, m.DigitalTwin.validate()...)
 	errs = append(errs, m.LoginOptions.validate()...)
 	errs = append(errs, m.LoginOptions.validateGlobalRoles(absentGlobalRoles)...)

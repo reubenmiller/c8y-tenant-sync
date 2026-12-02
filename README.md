@@ -38,6 +38,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - ⚙️ **Configuration repository sync**: upload configuration files with type and device type filters
 - 🐙 **GitHub sources**: point any entry at a GitHub repository: assets are pulled from releases (`latest`, a specific tag, or `all`), with the release tag as the version fallback; `linkOnly` mode references download URLs without re-hosting binaries (the default for firmware)
 - 📦 **Cloudsmith sources**: pull packages from Cloudsmith repositories, such as the public thin-edge.io repositories (`thinedge/tedge-release`, `thinedge/tedge-main`, `thinedge/community`), with the name, version, architecture and software type taken from the package metadata; versions are installed by the device's package manager, or link or upload the package
+- 🚀 **Deployment Manager** (private preview): declare deployments (rollout profiles) with their gate configuration, safety conditions and versions, publish drafts and roll back to an earlier version
 - 🧩 **Device profiles**: declare firmware/software/configuration bundles; binary URLs are resolved from the tenant automatically
 - 🎛️ **Tenant options & feature toggles**: set options, enable/disable features, subscribe/unsubscribe microservices and web applications, upload UI extensions and install them into web applications
 - 🚨 **Alarm mapping**: give the alarms of a type a new severity and text (or drop them), with `type`, `severity` and `description` fields instead of raw tenant options
@@ -60,7 +61,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 🔑 **Secret references**: `valueFrom`, `passwordFrom` and `tokenFrom` take secrets from environment variables or generated values, as readable fields which sops leaves unencrypted
 - 🎲 **Generated values**: `${generate:NAME}` creates random values (e.g. initial passwords), stores them in a secrets file (sops encrypted when possible) and masks them in all output
 - 🔒 **SOPS**: manifests encrypted with [SOPS](https://github.com/getsops/sops) (age, PGP, cloud KMS, Vault) are decrypted automatically
-- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, inventory roles, login options, Digital Twin Manager definitions and smart functions)
+- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, inventory roles, login options, Digital Twin Manager definitions, smart functions and Deployment Manager deployments)
 
 ## Installation
 
@@ -165,7 +166,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `-f`, `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin (also accepted as a positional argument), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
-| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `commands` |
+| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
 | `--force` | | Replace existing version binaries / configuration files |
 | `--concurrency` | `5` | Concurrent software version uploads (1–20) |
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
@@ -367,6 +368,7 @@ c8y tenant-sync run -f tenant.yaml --dry   # nothing to change on the same tenan
 | `loginOptions` | The preferred login mode, the basic authentication restrictions, the OAI-Secure session, and the SSO login option as the discovery URL of its issuer with the client ID, scopes and claim and access mappings (group and application IDs as names). The client secret is never exported: it is replaced by `clientSecretFrom: {env: SSO_CLIENT_SECRET}`. The export notes on stderr when the discovery URL derived from the issuer does not work (some providers, such as Azure AD v1, serve it elsewhere), leaves out an SSO option without issuer, and leaves out `preferred: sso` when there are no access mapping rules (which `validate` requires). A mapped group or application which cannot be read fails the export |
 | `digitalTwin` | The tenant's own property and asset definitions. Library definitions and definitions shared from the enterprise tenant are not exported, and neither are fields the server generates (such as `$schema`) or maintains (such as `lastUpdated`). Other custom fields, such as an asset definition's `icon`, are exported as `fragments` |
 | `smartFunctions` | The deployed Data Preparation rules as [inline rules](#inline-rules), with their code and tests. Drafts and the AI chat history are not exported |
+| `deploymentManager` | **Private preview.** The deployments with their settings, `activeVersion` and versions (drafts included), in the order the versions were created. The gate progress (opened steps, approvals) is left out of the gate configuration. Skipped with a note on stderr when the tenant has no Deployment Manager |
 
 | Flag | Description |
 |------|-------------|
@@ -2171,6 +2173,56 @@ deviceProfiles:
 - `url: none` still selects the version, and only leaves out the url.
 - The profile fails with an error which explains why when no version qualifies.
 
+### Deployment Manager (private preview)
+
+> [!WARNING]
+> The Deployment Manager is in **private preview**. It is not generally available, so it only works in tenants which are subscribed to the `deployment-admin-api` microservice, and its API may still change. This section may change with it. Every run which uses the section prints a note saying so.
+
+The `deploymentManager` section manages the deployments of the Deployment Manager: gated rollouts of firmware, software and configuration to the devices which poll a deployment. A deployment (a rollout profile) is matched by its `key`, and its versions (the API calls them target states) by `version`. Deployments which are not listed are never changed.
+
+```yaml
+deploymentManager:
+  deployments:
+    - key: linux-fleet              # letters, digits, _ and -
+      name: Linux fleet
+      gateController: stepped
+      priorityResolution: 10000     # only used when the deployment is created
+      gateConfiguration:
+        steps:
+          - id: canary
+            threshold: 100          # 1% of the devices
+            preconditions: [{type: minTimeInStep, value: PT1H}]
+          - id: everyone
+            threshold: 10000
+      safetyConditions:
+        - {type: MAX_ERROR_RATE, value: 0.05, action: PAUSE}
+      activeVersion: 1.1.0          # publish this draft, or roll back to it
+      versions:
+        - version: 1.0.0
+          modules:
+            - selectionCriteria: []   # every device
+              payload:
+                software:
+                  - {name: tedge, version: 1.4.0, action: install}
+        - version: 1.1.0
+          draft: true
+          modules:
+            - selectionCriteria: [{key: architecture, op: equals, value: arm64}]
+              payload:
+                firmware: {name: core-image, version: "2026.11", url: "https://example.com/core-image.swu"}
+    - key: retired-fleet
+      state: absent                 # deletes the deployment and all its versions
+```
+
+- **Settings** (`name`, `description`, `gateController`, `allowClientSuppliedPriority`, `status`, `statusReason`, `safetyConditions`) are only updated when they are set and differ. `status` is left alone when omitted, so a rollout which the emergency stop service paused stays paused.
+- **`priorityResolution`** can never change after the deployment is created. An existing deployment with another value fails instead of being changed.
+- **`gateConfiguration`** belongs to the gate controller, which writes its progress into it (opened steps, approvals). It counts as unchanged while the stored configuration contains the declared values, so the progress is kept. When it differs, the declared configuration replaces the stored one, which can reset the progress. The write is conditional on the revision that was read, so a gate controller writing at the same moment is not overwritten.
+- **Versions** are created in the order listed. A version is published by default and becomes the active version, so the last published version in the list is rolled out. `draft: true` creates a draft, which can still change and is updated when its modules or description differ. A published version is immutable: changing it fails with a hint to add the change as a new version. Modules count as unchanged while the stored modules contain the declared values.
+- **`activeVersion`** is applied after the versions: a draft is published, and a published version is activated again (a rollback). Publishing and activating reset the rollout clock.
+- **Deleting**: a version with `state: absent` is deleted, except the active version, which fails until another version is active. `versions: {mode: exact, items: [...]}` also deletes the versions which are not listed, but keeps the active one. A deployment with `state: absent` is deleted with all its versions. An absent entry may keep its other fields: they are ignored.
+- The section runs after the repository sections and the device profiles, so modules can use items which the same manifest synced. The service user of [target tenants](#target-tenants) gets the `ROLE_DEPLOYMENT_DEPLOYMENTS_READ` and `ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN` roles.
+- When the API can not be reached (the tenant is not subscribed to `deployment-admin-api`, or the user lacks the roles), every deployment fails with a hint and the other sections still run.
+
 ## Example Output
 
 ```
@@ -2269,6 +2321,7 @@ The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: 
 │  sync_smartfunctions.go          │  Data Preparation rule packages
 │  sync_certificates.go            │  trust store + revocation lists
 │  sync_profiles.go                │  resolves references to binary URLs
+│  sync_deployment_manager.go      │  deployments + versions (preview)
 └──────────────┬───────────────────┘
                │
         ┌────────────┐

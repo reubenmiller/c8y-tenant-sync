@@ -41,6 +41,7 @@ var ExportSections = []string{
 	SectionLoginOptions,
 	SectionDigitalTwin,
 	SectionSmartFunctions,
+	SectionDeploymentManager,
 }
 
 // defaultExportSections are the sections exported without --only: all
@@ -103,6 +104,9 @@ The users section is opt-in: it is only exported when it is named in --only.
   definitions shared from the enterprise tenant are not exported)
 - smartFunctions: the deployed Data Preparation rules as inline rules with their code and
   tests (drafts and the AI chat history are not exported)
+- deploymentManager (private preview): the deployments with their settings, active version
+  and versions (drafts included); the gate progress (opened steps, approvals) is left out of
+  the gate configuration. Skipped when the tenant has no Deployment Manager
 
 Review the manifest before applying it to other tenants.`,
 		Example: formatExamples(
@@ -251,6 +255,7 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, string, error) {
 		{SectionLoginOptions, func() (err error) { manifest.LoginOptions, err = e.loginOptions(ctx); return }},
 		{SectionDigitalTwin, func() (err error) { manifest.DigitalTwin, err = e.digitalTwin(ctx); return }},
 		{SectionSmartFunctions, func() (err error) { manifest.SmartFunctions, err = e.smartFunctions(ctx); return }},
+		{SectionDeploymentManager, func() (err error) { manifest.DeploymentManager, err = exportDeploymentManager(ctx, e.Client); return }},
 	}
 	for _, step := range steps {
 		if !e.enabled(step.section) {

@@ -62,7 +62,9 @@ var sectionServiceUserRoles = map[string][]string{
 	SectionDigitalTwin:    {"ROLE_DIGITAL_TWIN_READ", "ROLE_DIGITAL_TWIN_DEFINITIONS_CREATE", "ROLE_DIGITAL_TWIN_DEFINITIONS_UPDATE", "ROLE_DIGITAL_TWIN_DEFINITIONS_ADMIN"},
 	SectionSmartFunctions: {"ROLE_DATA_PREPARATION_RULES_READ", "ROLE_DATA_PREPARATION_RULES_ADMIN", "ROLE_DATA_PREPARATION_DEPLOYMENTS_READ", "ROLE_DATA_PREPARATION_DEPLOYMENTS_ADMIN"},
 	SectionDeviceProfiles: {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
-	SectionCommands:       nil, // shell commands
+	// The roles of the deployment-admin-api microservice (private preview)
+	SectionDeploymentManager: {"ROLE_DEPLOYMENT_DEPLOYMENTS_READ", "ROLE_DEPLOYMENT_DEPLOYMENTS_ADMIN"},
+	SectionCommands:          nil, // shell commands
 }
 
 // serviceUserRequiredRoles are the roles of all sections. A run requests

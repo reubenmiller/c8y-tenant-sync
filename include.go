@@ -693,6 +693,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	out.SmartRestTemplates = concat(base.SmartRestTemplates, over.SmartRestTemplates)
 	out.SmartFunctions = concat(base.SmartFunctions, over.SmartFunctions)
 	out.DigitalTwin = mergeDigitalTwin(base.DigitalTwin, over.DigitalTwin)
+	out.DeploymentManager = mergeDeploymentManager(base.DeploymentManager, over.DeploymentManager)
 
 	out.Hooks.Pre = concat(base.Hooks.Pre, over.Hooks.Pre)
 	out.Hooks.Post = concat(base.Hooks.Post, over.Hooks.Post)
@@ -769,4 +770,18 @@ func mergeDigitalTwin(base, over *DigitalTwinSpec) *DigitalTwinSpec {
 	out.PropertyDefinitions = mergeByKey(base.PropertyDefinitions, over.PropertyDefinitions, DigitalTwinDefinitionSpec.Key)
 	out.AssetDefinitions = mergeByKey(base.AssetDefinitions, over.AssetDefinitions, DigitalTwinDefinitionSpec.Key)
 	return out
+}
+
+// mergeDeploymentManager merges the deploymentManager sections: deployments
+// with the same key in a later file replace earlier ones
+func mergeDeploymentManager(base, over *DeploymentManagerSpec) *DeploymentManagerSpec {
+	if base == nil {
+		return over
+	}
+	if over == nil {
+		return base
+	}
+	return &DeploymentManagerSpec{
+		Deployments: mergeByKey(base.Deployments, over.Deployments, func(d DeploymentSpec) string { return d.Key }),
+	}
 }

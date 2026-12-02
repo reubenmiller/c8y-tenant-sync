@@ -1,0 +1,240 @@
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// The Deployment Manager is in private preview: it is not available in
+// every tenant and its API may still change. The manifest section, the
+// schema and the run output say so.
+const deploymentManagerPreviewNote = "private preview: the Deployment Manager is not generally available, the tenant must be subscribed to the deployment-admin-api microservice, and the section may change with the API"
+
+// DeploymentManagerSpec declares the deployments of the Deployment Manager
+// (gated rollouts of firmware, software and configuration to device fleets)
+type DeploymentManagerSpec struct {
+	Deployments []DeploymentSpec `yaml:"deployments" json:"deployments,omitempty" jsonschema:"description=Deployments (rollout profiles) to create/update or delete with state absent (matched by key; deployments which are not listed are never changed) with their versions"`
+}
+
+// Deployment states
+const (
+	DeploymentStatePresent = "present"
+	DeploymentStateAbsent  = "absent"
+)
+
+// DeploymentStates are the values of deployments[].state and versions[].state
+var DeploymentStates = []string{DeploymentStatePresent, DeploymentStateAbsent}
+
+// DeploymentStatuses are the values of deployments[].status
+var DeploymentStatuses = []string{"ACTIVE", "PAUSED", "STOPPED"}
+
+// DeploymentSafetyConditionTypes and DeploymentSafetyConditionActions are
+// the values of deployments[].safetyConditions[].type and .action
+var (
+	DeploymentSafetyConditionTypes   = []string{"MAX_ERROR_RATE", "MAX_IN_PROGRESS_COUNT", "MAX_IN_PROGRESS_RATE"}
+	DeploymentSafetyConditionActions = []string{"PAUSE", "STOP"}
+)
+
+// deploymentKeyPattern is the pattern of a deployment key (it is also the
+// suffix of the c8y_Deployment_<key> fragments of the devices)
+var deploymentKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+
+// reservedDeploymentVersions are path segments of the API which can not be
+// versions
+var reservedDeploymentVersions = []string{"latest", "active"}
+
+// DeploymentSpec ensures a deployment (a rollout profile) exists with its
+// versions, or (state: absent) that it does not exist
+type DeploymentSpec struct {
+	Key string `yaml:"key" json:"key" jsonschema:"description=Stable key of the deployment; identifies it and names the c8y_Deployment_<key> fragments of the devices (letters\\, digits\\, _ and -; at most 128 characters),pattern=^[a-zA-Z0-9_-]{1\\,128}$,example=linux-fleet"`
+
+	// State is present (the default) or absent
+	State string `yaml:"state" json:"state,omitempty" jsonschema:"description=present (default) creates or updates the deployment; absent deletes the deployment and all its versions if it exists (an absent entry may keep its other fields: they are ignored),enum=present,enum=absent"`
+
+	Name        string `yaml:"name" json:"name,omitempty" jsonschema:"description=Name of the deployment shown in the UI (required unless state is absent),example=Linux fleet"`
+	Description string `yaml:"description" json:"description,omitempty" jsonschema:"description=Description of the deployment (left alone when omitted)"`
+
+	GateController string `yaml:"gateController" json:"gateController,omitempty" jsonschema:"description=Gate controller which opens the rollout steps (required unless state is absent),example=stepped"`
+
+	// GateConfiguration is owned by the gate controller, which also writes
+	// its progress into it
+	GateConfiguration map[string]any `yaml:"gateConfiguration" json:"gateConfiguration,omitempty" jsonschema:"description=Configuration of the gate controller (for the stepped controller: steps with id\\, threshold and preconditions); only written when the deployment's configuration does not contain these values\\, which can reset the gate progress; left alone when omitted"`
+
+	// PriorityResolution can only be set when the deployment is created
+	PriorityResolution *int `yaml:"priorityResolution" json:"priorityResolution,omitempty" jsonschema:"description=Size of the device priority space (the granularity of the rollout); only set when the deployment is created\\, since it can never be changed (an existing deployment with another value fails),minimum=100,maximum=10000,example=10000"`
+
+	AllowClientSuppliedPriority *bool `yaml:"allowClientSuppliedPriority" json:"allowClientSuppliedPriority,omitempty" jsonschema:"description=Let devices supply their own priority (left alone when omitted)"`
+
+	Status       string  `yaml:"status" json:"status,omitempty" jsonschema:"description=Status of the rollout: ACTIVE\\, PAUSED or STOPPED (left alone when omitted\\, so a pause by the emergency stop service is kept),enum=ACTIVE,enum=PAUSED,enum=STOPPED"`
+	StatusReason *string `yaml:"statusReason" json:"statusReason,omitempty" jsonschema:"description=Reason of the status shown in the UI (left alone when omitted)"`
+
+	SafetyConditions []DeploymentSafetyConditionSpec `yaml:"safetyConditions" json:"safetyConditions,omitempty" jsonschema:"description=Conditions which pause or stop the rollout; replaced as a whole when they differ; left alone when omitted"`
+
+	Versions ManagedList[DeploymentVersionSpec] `yaml:"versions" json:"versions,omitempty,omitzero" jsonschema:"description=Versions (target states) of the deployment\\, matched by version. A list (additive: versions which are not listed are kept and only versions with state absent are deleted) or {mode: exact\\, items: [...]}: the versions which are not listed are deleted too (except the active version). Versions are created in the order listed; each version which is not a draft becomes the active one when it is created"`
+
+	// ActiveVersion is published or activated last
+	ActiveVersion string `yaml:"activeVersion" json:"activeVersion,omitempty" jsonschema:"description=Version which is rolled out: published when it is a draft\\, activated (a rollback) when it was published before; applied after the versions; left alone when omitted,example=1.0.0"`
+}
+
+// Absent reports whether the deployment is to be deleted
+func (d DeploymentSpec) Absent() bool {
+	return strings.TrimSpace(d.State) == DeploymentStateAbsent
+}
+
+// DeploymentSafetyConditionSpec is a condition which pauses or stops a rollout
+type DeploymentSafetyConditionSpec struct {
+	Type    string  `yaml:"type" json:"type" jsonschema:"description=What is measured,enum=MAX_ERROR_RATE,enum=MAX_IN_PROGRESS_COUNT,enum=MAX_IN_PROGRESS_RATE"`
+	Value   float64 `yaml:"value" json:"value" jsonschema:"description=The limit the measured value must exceed: a fraction from 0 to 1 for the rates (0.1 is 10%)\\, a number of devices for MAX_IN_PROGRESS_COUNT,minimum=0"`
+	Action  string  `yaml:"action" json:"action" jsonschema:"description=What happens when the limit is exceeded,enum=PAUSE,enum=STOP"`
+	Enabled *bool   `yaml:"enabled" json:"enabled,omitempty" jsonschema:"description=Whether the condition is checked (default true)"`
+}
+
+// body is the condition as the API stores it
+func (c DeploymentSafetyConditionSpec) body() map[string]any {
+	enabled := true
+	if c.Enabled != nil {
+		enabled = *c.Enabled
+	}
+	return map[string]any{"type": c.Type, "value": c.Value, "action": c.Action, "enabled": enabled}
+}
+
+// DeploymentVersionSpec is a version (target state) of a deployment
+type DeploymentVersionSpec struct {
+	Version string `yaml:"version" json:"version" jsonschema:"description=Version; identifies the version within its deployment,example=1.0.0"`
+
+	// State is present (the default) or absent
+	State string `yaml:"state" json:"state,omitempty" jsonschema:"description=present (default) creates the version (or updates a draft); absent deletes it if it exists (the active version can not be deleted; an absent entry may keep its other fields: they are ignored),enum=present,enum=absent"`
+
+	Description string `yaml:"description" json:"description,omitempty" jsonschema:"description=Description of the version"`
+
+	// Draft versions can be edited; a published version is immutable
+	Draft bool `yaml:"draft" json:"draft,omitempty" jsonschema:"description=Create the version as a draft (it can be changed and is not rolled out until it is published\\, e.g. with activeVersion); by default a new version is published and becomes the active one. Ignored for a version which is published already"`
+
+	// Modules are the parts of the desired state, selected per device
+	Modules []map[string]any `yaml:"modules" json:"modules" jsonschema:"description=Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware\\, software\\, configuration and parameters; a published version is immutable\\, so changed modules need a new version"`
+}
+
+// Absent reports whether the version is to be deleted
+func (v DeploymentVersionSpec) Absent() bool {
+	return strings.TrimSpace(v.State) == DeploymentStateAbsent
+}
+
+// body is the target state body of a new version
+func (v DeploymentVersionSpec) body() map[string]any {
+	body := map[string]any{
+		"version": v.Version,
+		"modules": v.modules(),
+		"draft":   v.Draft,
+	}
+	if v.Description != "" {
+		body["description"] = v.Description
+	}
+	return body
+}
+
+// modules returns the modules as a JSON array (never nil)
+func (v DeploymentVersionSpec) modules() []any {
+	modules := make([]any, 0, len(v.Modules))
+	for _, module := range v.Modules {
+		modules = append(modules, module)
+	}
+	return modules
+}
+
+// validateDeploymentManager checks the deployments: keys are required,
+// valid and unique, present deployments have a name and a gate controller,
+// and the enum values are known. Entries with state absent may keep their
+// other fields: they are ignored.
+func validateDeploymentManager(spec *DeploymentManagerSpec) []string {
+	if spec == nil {
+		return nil
+	}
+	var errs []string
+	keys := map[string]bool{}
+	for i, deployment := range spec.Deployments {
+		label := fmt.Sprintf("deploymentManager.deployments[%d]", i)
+		switch {
+		case deployment.Key == "":
+			errs = append(errs, label+": key is required")
+		case !deploymentKeyPattern.MatchString(deployment.Key):
+			errs = append(errs, fmt.Sprintf("%s: key %q may only contain letters, digits, _ and - (at most 128 characters)", label, deployment.Key))
+		case keys[deployment.Key]:
+			errs = append(errs, fmt.Sprintf("%s: duplicate deployment key %q", label, deployment.Key))
+		}
+		keys[deployment.Key] = true
+		if deployment.State != "" && !slices.Contains(DeploymentStates, deployment.State) {
+			errs = append(errs, fmt.Sprintf("%s: unknown state %q: supported values are %s", label, deployment.State, strings.Join(DeploymentStates, ", ")))
+		}
+		if deployment.Absent() {
+			continue
+		}
+		if strings.TrimSpace(deployment.Name) == "" {
+			errs = append(errs, label+": name is required")
+		}
+		if strings.TrimSpace(deployment.GateController) == "" {
+			errs = append(errs, label+": gateController is required")
+		}
+		if deployment.Status != "" && !slices.Contains(DeploymentStatuses, deployment.Status) {
+			errs = append(errs, fmt.Sprintf("%s: unknown status %q: supported values are %s", label, deployment.Status, strings.Join(DeploymentStatuses, ", ")))
+		}
+		if p := deployment.PriorityResolution; p != nil && (*p < 100 || *p > 10000) {
+			errs = append(errs, fmt.Sprintf("%s.priorityResolution: must be between 100 and 10000 (got %d)", label, *p))
+		}
+		if deployment.GateConfiguration != nil && len(deployment.GateConfiguration) == 0 {
+			errs = append(errs, label+".gateConfiguration: must not be empty (omit it to leave the configuration alone)")
+		}
+		for j, condition := range deployment.SafetyConditions {
+			conditionLabel := fmt.Sprintf("%s.safetyConditions[%d]", label, j)
+			if !slices.Contains(DeploymentSafetyConditionTypes, condition.Type) {
+				errs = append(errs, fmt.Sprintf("%s: unknown type %q: supported values are %s", conditionLabel, condition.Type, strings.Join(DeploymentSafetyConditionTypes, ", ")))
+			}
+			if !slices.Contains(DeploymentSafetyConditionActions, condition.Action) {
+				errs = append(errs, fmt.Sprintf("%s: unknown action %q: supported values are %s", conditionLabel, condition.Action, strings.Join(DeploymentSafetyConditionActions, ", ")))
+			}
+			if condition.Value < 0 || (condition.Type != "MAX_IN_PROGRESS_COUNT" && condition.Value > 1) {
+				errs = append(errs, fmt.Sprintf("%s: value %v is out of range (0 to 1 for a rate, 0 or more for MAX_IN_PROGRESS_COUNT)", conditionLabel, condition.Value))
+			}
+		}
+		errs = append(errs, deployment.Versions.validateMode(label+".versions")...)
+		versions := map[string]bool{}
+		absent := map[string]bool{}
+		for j, version := range deployment.Versions.Items {
+			versionLabel := deployment.Versions.itemPath(label+".versions", j)
+			switch {
+			case strings.TrimSpace(version.Version) == "":
+				errs = append(errs, versionLabel+": version is required")
+			case version.Version != strings.TrimSpace(version.Version):
+				errs = append(errs, fmt.Sprintf("%s: version %q must not start or end with spaces", versionLabel, version.Version))
+			case slices.Contains(reservedDeploymentVersions, version.Version):
+				errs = append(errs, fmt.Sprintf("%s: version %q is reserved by the API", versionLabel, version.Version))
+			case versions[version.Version]:
+				errs = append(errs, fmt.Sprintf("%s: duplicate version %q", versionLabel, version.Version))
+			}
+			versions[version.Version] = true
+			if version.State != "" && !slices.Contains(DeploymentStates, version.State) {
+				errs = append(errs, fmt.Sprintf("%s: unknown state %q: supported values are %s", versionLabel, version.State, strings.Join(DeploymentStates, ", ")))
+			}
+			if version.Absent() {
+				absent[version.Version] = true
+			}
+		}
+		if deployment.ActiveVersion != "" {
+			if absent[deployment.ActiveVersion] {
+				errs = append(errs, fmt.Sprintf("%s.activeVersion: version %q has state absent", label, deployment.ActiveVersion))
+			} else if deployment.Versions.Exact() && !versions[deployment.ActiveVersion] {
+				errs = append(errs, fmt.Sprintf("%s.activeVersion: version %q is not listed (versions has mode exact)", label, deployment.ActiveVersion))
+			}
+		}
+	}
+	return errs
+}
+
+// deploymentManagerCount is the number of deployments
+func (spec *DeploymentManagerSpec) count() int {
+	if spec == nil {
+		return 0
+	}
+	return len(spec.Deployments)
+}

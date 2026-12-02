@@ -477,6 +477,187 @@
         "configurationType"
       ]
     },
+    "DeploymentManagerSpec": {
+      "properties": {
+        "deployments": {
+          "items": {
+            "$ref": "#/$defs/DeploymentSpec"
+          },
+          "type": "array",
+          "description": "Deployments (rollout profiles) to create/update or delete with state absent (matched by key; deployments which are not listed are never changed) with their versions"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "DeploymentSafetyConditionSpec": {
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "MAX_ERROR_RATE",
+            "MAX_IN_PROGRESS_COUNT",
+            "MAX_IN_PROGRESS_RATE"
+          ],
+          "description": "What is measured"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "description": "The limit the measured value must exceed: a fraction from 0 to 1 for the rates (0.1 is 10%), a number of devices for MAX_IN_PROGRESS_COUNT"
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "PAUSE",
+            "STOP"
+          ],
+          "description": "What happens when the limit is exceeded"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the condition is checked (default true)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "type",
+        "value",
+        "action"
+      ]
+    },
+    "DeploymentSpec": {
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+          "description": "Stable key of the deployment; identifies it and names the c8y_Deployment_\u003ckey\u003e fragments of the devices (letters, digits, _ and -; at most 128 characters)",
+          "examples": [
+            "linux-fleet"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "present",
+            "absent"
+          ],
+          "description": "present (default) creates or updates the deployment; absent deletes the deployment and all its versions if it exists (an absent entry may keep its other fields: they are ignored)"
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the deployment shown in the UI (required unless state is absent)",
+          "examples": [
+            "Linux fleet"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the deployment (left alone when omitted)"
+        },
+        "gateController": {
+          "type": "string",
+          "description": "Gate controller which opens the rollout steps (required unless state is absent)",
+          "examples": [
+            "stepped"
+          ]
+        },
+        "gateConfiguration": {
+          "type": "object",
+          "description": "Configuration of the gate controller (for the stepped controller: steps with id, threshold and preconditions); only written when the deployment's configuration does not contain these values, which can reset the gate progress; left alone when omitted"
+        },
+        "priorityResolution": {
+          "type": "integer",
+          "maximum": 10000,
+          "minimum": 100,
+          "description": "Size of the device priority space (the granularity of the rollout); only set when the deployment is created, since it can never be changed (an existing deployment with another value fails)",
+          "examples": [
+            10000
+          ]
+        },
+        "allowClientSuppliedPriority": {
+          "type": "boolean",
+          "description": "Let devices supply their own priority (left alone when omitted)"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "ACTIVE",
+            "PAUSED",
+            "STOPPED"
+          ],
+          "description": "Status of the rollout: ACTIVE, PAUSED or STOPPED (left alone when omitted, so a pause by the emergency stop service is kept)"
+        },
+        "statusReason": {
+          "type": "string",
+          "description": "Reason of the status shown in the UI (left alone when omitted)"
+        },
+        "safetyConditions": {
+          "items": {
+            "$ref": "#/$defs/DeploymentSafetyConditionSpec"
+          },
+          "type": "array",
+          "description": "Conditions which pause or stop the rollout; replaced as a whole when they differ; left alone when omitted"
+        },
+        "versions": {
+          "$ref": "#/$defs/ManagedListOfDeploymentVersionSpec",
+          "description": "Versions (target states) of the deployment, matched by version. A list (additive: versions which are not listed are kept and only versions with state absent are deleted) or {mode: exact, items: [...]}: the versions which are not listed are deleted too (except the active version). Versions are created in the order listed; each version which is not a draft becomes the active one when it is created"
+        },
+        "activeVersion": {
+          "type": "string",
+          "description": "Version which is rolled out: published when it is a draft, activated (a rollback) when it was published before; applied after the versions; left alone when omitted",
+          "examples": [
+            "1.0.0"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "key"
+      ]
+    },
+    "DeploymentVersionSpec": {
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Version; identifies the version within its deployment",
+          "examples": [
+            "1.0.0"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "present",
+            "absent"
+          ],
+          "description": "present (default) creates the version (or updates a draft); absent deletes it if it exists (the active version can not be deleted; an absent entry may keep its other fields: they are ignored)"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description of the version"
+        },
+        "draft": {
+          "type": "boolean",
+          "description": "Create the version as a draft (it can be changed and is not rolled out until it is published, e.g. with activeVersion); by default a new version is published and becomes the active one. Ignored for a version which is published already"
+        },
+        "modules": {
+          "items": {
+            "type": "object"
+          },
+          "type": "array",
+          "description": "Modules of the version as the API stores them: each with selectionCriteria (an empty list matches every device) and a payload with firmware, software, configuration and parameters; a published version is immutable, so changed modules need a new version"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "version",
+        "modules"
+      ]
+    },
     "DeviceGroupSpec": {
       "properties": {
         "name": {
@@ -1273,6 +1454,39 @@
             "items": {
               "items": {
                 "$ref": "#/$defs/ApplicationExtensionSpec"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
+    },
+    "ManagedListOfDeploymentVersionSpec": {
+      "oneOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/DeploymentVersionSpec"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/DeploymentVersionSpec"
               },
               "type": "array",
               "description": "The items"
@@ -2912,6 +3126,10 @@
       },
       "type": "array",
       "description": "Device profiles referencing firmware/software/configuration in the tenant"
+    },
+    "deploymentManager": {
+      "$ref": "#/$defs/DeploymentManagerSpec",
+      "description": "Deployment Manager (private preview: not generally available; the tenant must be subscribed to the deployment-admin-api microservice, and this section may change with the API): deployments (rollout profiles) with their versions (target states), matched by key and version"
     },
     "commands": {
       "items": {

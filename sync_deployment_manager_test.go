@@ -1,0 +1,544 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/authentication"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+)
+
+// fakeDeploymentManager is a stateful fake of the deployment-admin-api
+// microservice: deployments by key with their target states in order of
+// creation
+type fakeDeploymentManager struct {
+	mu          sync.Mutex
+	deployments map[string]map[string]any
+	order       []string
+	states      map[string][]map[string]any
+	writes      []string // "METHOD path" of every write, in order
+	ifMatch     []string
+	unavailable bool
+}
+
+const dmBase = "/service/deployment-admin-api/deployments"
+
+func newFakeDeploymentManager(t *testing.T) (*fakeDeploymentManager, *Syncer) {
+	t.Helper()
+	f := &fakeDeploymentManager{deployments: map[string]map[string]any{}, states: map[string][]map[string]any{}}
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	client, err := api.NewClient(api.ClientOptions{
+		BaseURL: server.URL,
+		Auth: authentication.AuthOptions{
+			Tenant: "t123", Username: "user", Password: "pass",
+			AuthType: []authentication.AuthType{authentication.AuthTypeBasic},
+		},
+		SkipTenantLookup: true,
+	})
+	require.NoError(t, err)
+	return f, &Syncer{Client: client}
+}
+
+func (f *fakeDeploymentManager) addDeployment(d map[string]any) {
+	d = cloneMap(d)
+	if _, ok := d["priorityResolution"]; !ok {
+		d["priorityResolution"] = 10000
+	}
+	if _, ok := d["status"]; !ok {
+		d["status"] = "ACTIVE"
+	}
+	d["gateConfigurationRevision"] = 1
+	f.deployments[d["key"].(string)] = d
+	f.order = append(f.order, d["key"].(string))
+}
+
+func (f *fakeDeploymentManager) addState(key string, s map[string]any) {
+	s = cloneMap(s)
+	s["deploymentKey"] = key
+	f.states[key] = append(f.states[key], s)
+	if s["status"] == targetStatePublished {
+		f.deployments[key]["activeTargetStateVersion"] = s["version"]
+	}
+}
+
+func (f *fakeDeploymentManager) state(key, version string) map[string]any {
+	for _, s := range f.states[key] {
+		if s["version"] == version {
+			return s
+		}
+	}
+	return nil
+}
+
+func (f *fakeDeploymentManager) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	raw, _ := io.ReadAll(r.Body)
+	var body map[string]any
+	_ = json.Unmarshal(raw, &body)
+	reply := func(status int, value any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if value != nil {
+			_ = json.NewEncoder(w).Encode(value)
+		}
+	}
+	notFound := func(code string) {
+		reply(404, map[string]any{"error": code, "message": "not found"})
+	}
+	if f.unavailable {
+		notFound("microservice/Not Found")
+		return
+	}
+	if r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path, dmBase) {
+		f.writes = append(f.writes, r.Method+" "+strings.TrimPrefix(r.URL.EscapedPath(), dmBase))
+		f.ifMatch = append(f.ifMatch, r.Header.Get("If-Match"))
+	}
+
+	rest := strings.TrimPrefix(strings.TrimPrefix(r.URL.EscapedPath(), dmBase), "/")
+	var parts []string
+	if rest != "" {
+		for _, p := range strings.Split(rest, "/") {
+			unescaped, _ := url.PathUnescape(p)
+			parts = append(parts, unescaped)
+		}
+	}
+
+	switch {
+	case len(parts) == 0 && r.Method == http.MethodGet:
+		items := []any{}
+		for _, key := range f.order {
+			if d, ok := f.deployments[key]; ok {
+				items = append(items, d)
+			}
+		}
+		reply(200, map[string]any{"deployments": items, "statistics": map[string]any{"currentPage": 1, "pageSize": 2000}})
+	case len(parts) == 0 && r.Method == http.MethodPost:
+		key := body["key"].(string)
+		if _, ok := f.deployments[key]; ok {
+			reply(409, map[string]any{"error": "deployment/conflict", "message": "exists"})
+			return
+		}
+		f.addDeployment(body)
+		reply(201, f.deployments[key])
+	default:
+		d, ok := f.deployments[parts[0]]
+		if !ok {
+			notFound("deployment/notFound")
+			return
+		}
+		key := parts[0]
+		switch {
+		case len(parts) == 1 && r.Method == http.MethodGet:
+			reply(200, d)
+		case len(parts) == 1 && r.Method == http.MethodPut:
+			for k, v := range body {
+				d[k] = v
+			}
+			if _, ok := body["gateConfiguration"]; ok {
+				d["gateConfigurationRevision"] = d["gateConfigurationRevision"].(int) + 1
+			}
+			reply(200, d)
+		case len(parts) == 1 && r.Method == http.MethodDelete:
+			delete(f.deployments, key)
+			delete(f.states, key)
+			reply(204, nil)
+		case len(parts) == 2 && r.Method == http.MethodGet:
+			items := []any{}
+			for _, s := range f.states[key] {
+				items = append(items, s)
+			}
+			reply(200, map[string]any{"targetStates": items, "statistics": map[string]any{"currentPage": 1, "pageSize": 200}})
+		case len(parts) == 2 && r.Method == http.MethodPost:
+			draft, _ := body["draft"].(bool)
+			delete(body, "draft")
+			body["status"] = targetStatePublished
+			if draft {
+				body["status"] = targetStateDraft
+			}
+			f.addState(key, body)
+			reply(201, f.state(key, body["version"].(string)))
+		case len(parts) >= 3:
+			s := f.state(key, parts[2])
+			if s == nil {
+				notFound("targetState/notFound")
+				return
+			}
+			switch {
+			case len(parts) == 3 && r.Method == http.MethodGet:
+				reply(200, s)
+			case len(parts) == 3 && r.Method == http.MethodPut:
+				if s["status"] != targetStateDraft {
+					reply(409, map[string]any{"error": "targetState/conflict", "message": "published"})
+					return
+				}
+				for k, v := range body {
+					s[k] = v
+				}
+				reply(200, s)
+			case len(parts) == 3 && r.Method == http.MethodDelete:
+				if d["activeTargetStateVersion"] == parts[2] {
+					reply(409, map[string]any{"error": "targetState/conflict", "message": "active"})
+					return
+				}
+				var kept []map[string]any
+				for _, item := range f.states[key] {
+					if item["version"] != parts[2] {
+						kept = append(kept, item)
+					}
+				}
+				f.states[key] = kept
+				reply(204, nil)
+			case len(parts) == 4 && (parts[3] == "publish" || parts[3] == "activate"):
+				s["status"] = targetStatePublished
+				d["activeTargetStateVersion"] = parts[2]
+				reply(200, s)
+			default:
+				notFound("deployment/routeNotFound")
+			}
+		default:
+			notFound("deployment/routeNotFound")
+		}
+	}
+}
+
+func dmResults(s *Syncer) map[string]ChangeResult {
+	return resultsByItem(s)
+}
+
+func softwareModule(version string) map[string]any {
+	return map[string]any{
+		"selectionCriteria": []any{},
+		"payload": map[string]any{
+			"software": []any{map[string]any{"name": "agent", "version": version, "action": "install"}},
+		},
+	}
+}
+
+func TestSyncDeploymentManagerCreatesDeploymentWithVersions(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	resolution := 1000
+	spec := &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key:                "linux-fleet",
+		Name:               "Linux fleet",
+		GateController:     "stepped",
+		PriorityResolution: &resolution,
+		Status:             "PAUSED",
+		GateConfiguration:  map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 10}}},
+		SafetyConditions:   []DeploymentSafetyConditionSpec{{Type: "MAX_ERROR_RATE", Value: 0.1, Action: "PAUSE"}},
+		Versions: AdditiveList(
+			DeploymentVersionSpec{Version: "1.0.0", Modules: []map[string]any{softwareModule("1.0.0")}},
+			DeploymentVersionSpec{Version: "1.1.0", Draft: true, Modules: []map[string]any{softwareModule("1.1.0")}},
+		),
+	}}}
+
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), spec))
+	results := dmResults(s)
+	assert.Equal(t, ActionCreated, results["linux-fleet"].Action, results["linux-fleet"].Err)
+	assert.Equal(t, ActionCreated, results["linux-fleet@1.0.0"].Action)
+	assert.Equal(t, "published (becomes the active version)", results["linux-fleet@1.0.0"].Detail)
+	assert.Equal(t, "draft", results["linux-fleet@1.1.0"].Detail)
+
+	d := f.deployments["linux-fleet"]
+	assert.Equal(t, float64(1000), d["priorityResolution"])
+	assert.Equal(t, "PAUSED", d["status"])
+	assert.Equal(t, "1.0.0", d["activeTargetStateVersion"])
+	assert.Equal(t, []any{map[string]any{"type": "MAX_ERROR_RATE", "value": 0.1, "action": "PAUSE", "enabled": true}}, d["safetyConditions"])
+	assert.Equal(t, targetStateDraft, f.state("linux-fleet", "1.1.0")["status"])
+
+	// A second run changes nothing
+	s.Results = nil
+	f.writes = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), spec))
+	assert.Empty(t, f.writes)
+	for item, r := range dmResults(s) {
+		assert.Equal(t, ActionUnchanged, r.Action, item)
+	}
+}
+
+func TestSyncDeploymentManagerUpdatesOnlyDeclaredFields(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{
+		"key": "linux-fleet", "name": "Old name", "description": "kept", "gateController": "stepped",
+		"gateConfiguration": map[string]any{"activeStepId": "canary", "steps": []any{
+			map[string]any{"id": "canary", "threshold": 10, "opened": true, "openedAt": "2026-12-01T00:00:00Z"},
+		}},
+	})
+
+	// The stored gate configuration has the progress of the gate controller
+	// on top of the declared values: it is unchanged
+	spec := DeploymentSpec{
+		Key: "linux-fleet", Name: "Linux fleet", GateController: "stepped",
+		GateConfiguration: map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 10}}},
+	}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r := dmResults(s)["linux-fleet"]
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "updated name", r.Detail)
+	assert.Equal(t, "kept", f.deployments["linux-fleet"]["description"])
+	assert.Equal(t, []string{""}, f.ifMatch, "no gate configuration is written, so no If-Match")
+
+	// A changed step is written with the revision that was read
+	s.Results = nil
+	f.ifMatch = nil
+	spec.GateConfiguration = map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 20}}}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r = dmResults(s)["linux-fleet"]
+	assert.Equal(t, "updated gateConfiguration", r.Detail)
+	assert.Equal(t, []string{`"1"`}, f.ifMatch)
+}
+
+func TestSyncDeploymentManagerPriorityResolutionIsFixed(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	resolution := 100
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
+	}}}))
+	r := dmResults(s)["fleet"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "can not be changed after the deployment is created")
+	assert.Empty(t, f.writes)
+}
+
+func TestSyncDeploymentManagerVersionLifecycle(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	f.addState("fleet", map[string]any{"version": "1.0.0", "status": targetStatePublished, "modules": []any{softwareModule("1.0.0")}})
+	f.addState("fleet", map[string]any{"version": "1.1.0", "status": targetStateDraft, "modules": []any{softwareModule("1.1.0-rc")}})
+	f.addState("fleet", map[string]any{"version": "0.9.0", "status": targetStatePublished, "modules": []any{}})
+	f.deployments["fleet"]["activeTargetStateVersion"] = "1.0.0"
+
+	spec := DeploymentSpec{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(
+			// published and unchanged
+			DeploymentVersionSpec{Version: "1.0.0", Modules: []map[string]any{softwareModule("1.0.0")}},
+			// a draft which is updated and stays a draft
+			DeploymentVersionSpec{Version: "1.1.0", Draft: true, Modules: []map[string]any{softwareModule("1.1.0")}},
+			DeploymentVersionSpec{Version: "0.9.0", State: DeploymentStateAbsent, Modules: []map[string]any{softwareModule("ignored")}},
+		),
+	}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	results := dmResults(s)
+	assert.Equal(t, ActionUnchanged, results["fleet@1.0.0"].Action, results["fleet@1.0.0"].Err)
+	assert.Equal(t, ActionUpdated, results["fleet@1.1.0"].Action, results["fleet@1.1.0"].Err)
+	assert.Equal(t, "update modules", results["fleet@1.1.0"].Detail)
+	assert.Equal(t, ActionDeleted, results["fleet@0.9.0"].Action, results["fleet@0.9.0"].Err)
+	assert.Equal(t, targetStateDraft, f.state("fleet", "1.1.0")["status"])
+
+	// Publishing the draft with activeVersion
+	s.Results = nil
+	spec.ActiveVersion = "1.1.0"
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r := dmResults(s)["fleet/activeVersion"]
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "publish 1.1.0", r.Detail)
+	assert.Equal(t, "1.1.0", f.deployments["fleet"]["activeTargetStateVersion"])
+
+	// Rolling back activates the published 1.0.0
+	s.Results = nil
+	spec.ActiveVersion = "1.0.0"
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r = dmResults(s)["fleet/activeVersion"]
+	assert.Equal(t, "activate 1.0.0 (rollback)", r.Detail)
+	assert.Equal(t, "1.0.0", f.deployments["fleet"]["activeTargetStateVersion"])
+
+	// A published version is immutable
+	s.Results = nil
+	spec.Versions.Items[0].Modules = []map[string]any{softwareModule("1.0.1")}
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
+	r = dmResults(s)["fleet@1.0.0"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "add the change as a new version")
+}
+
+func TestSyncDeploymentManagerExactVersionsKeepTheActiveVersion(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+	f.addState("fleet", map[string]any{"version": "1.0.0", "status": targetStatePublished, "modules": []any{}})
+	f.addState("fleet", map[string]any{"version": "old-draft", "status": targetStateDraft, "modules": []any{}})
+
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: ExactList(DeploymentVersionSpec{Version: "2.0.0", Draft: true}),
+	}}}))
+	results := dmResults(s)
+	assert.Equal(t, ActionCreated, results["fleet@2.0.0"].Action, results["fleet@2.0.0"].Err)
+	assert.Equal(t, ActionDeleted, results["fleet@old-draft"].Action, results["fleet@old-draft"].Err)
+	assert.Equal(t, ActionSkipped, results["fleet@1.0.0"].Action)
+	assert.NotNil(t, f.state("fleet", "1.0.0"))
+	assert.Nil(t, f.state("fleet", "old-draft"))
+}
+
+func TestSyncDeploymentManagerDeletesAbsentDeployment(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Fleet", "gateController": "stepped"})
+
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "fleet", State: DeploymentStateAbsent, Name: "kept fields are ignored"},
+		{Key: "never-existed", State: DeploymentStateAbsent},
+	}}))
+	results := dmResults(s)
+	assert.Equal(t, ActionDeleted, results["fleet"].Action, results["fleet"].Err)
+	assert.Equal(t, ActionUnchanged, results["never-existed"].Action)
+	assert.Empty(t, f.deployments)
+}
+
+func TestSyncDeploymentManagerDryRunWritesNothing(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{"key": "fleet", "name": "Old", "gateController": "stepped"})
+	s.DryRun = true
+	s.DryRunReader = s.Client
+
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "fleet", Name: "Fleet", GateController: "stepped", ActiveVersion: "1.0.0",
+			Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0.0", Draft: true})},
+		{Key: "new", Name: "New", GateController: "stepped",
+			Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0.0"})},
+	}}))
+	assert.Empty(t, f.writes)
+	results := dmResults(s)
+	assert.Equal(t, "update name", results["fleet"].Detail)
+	assert.Equal(t, "create draft", results["fleet@1.0.0"].Detail)
+	assert.Equal(t, "publish 1.0.0", results["fleet/activeVersion"].Detail)
+	assert.Equal(t, "create", results["new"].Detail)
+	assert.Equal(t, "create published (becomes the active version)", results["new@1.0.0"].Detail)
+	for item, r := range results {
+		assert.Equal(t, ActionPlanned, r.Action, item)
+	}
+}
+
+func TestSyncDeploymentManagerUnavailable(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.unavailable = true
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "fleet", Name: "Fleet", GateController: "stepped"},
+	}}))
+	r := dmResults(s)["fleet"]
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.ErrorContains(t, r.Err, "private preview")
+	assert.ErrorContains(t, r.Err, "deployment-admin-api")
+}
+
+func TestExportDeploymentManager(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.addDeployment(map[string]any{
+		"key": "fleet", "name": "Fleet", "gateController": "stepped", "status": "PAUSED", "statusReason": "error rate",
+		"gateConfiguration": map[string]any{"activeStepId": "canary", "steps": []any{
+			map[string]any{"id": "canary", "threshold": 10, "opened": true, "preconditions": []any{
+				map[string]any{"type": "manualApproval", "approvedBy": "admin"},
+			}},
+		}},
+		"safetyConditions": []any{map[string]any{"type": "MAX_ERROR_RATE", "value": 0.2, "action": "STOP", "enabled": false}},
+	})
+	f.addState("fleet", map[string]any{"version": "1.0.0", "status": targetStatePublished, "modules": []any{softwareModule("1.0.0")}})
+	f.addState("fleet", map[string]any{"version": "1.1.0", "status": targetStateDraft, "description": "next", "modules": []any{}})
+
+	spec, err := exportDeploymentManager(context.Background(), s.Client)
+	require.NoError(t, err)
+	require.Len(t, spec.Deployments, 1)
+	d := spec.Deployments[0]
+	assert.Equal(t, "PAUSED", d.Status)
+	assert.Equal(t, "error rate", *d.StatusReason)
+	assert.Equal(t, "1.0.0", d.ActiveVersion)
+	assert.Equal(t, 10000, *d.PriorityResolution)
+	assert.Equal(t, map[string]any{"steps": []any{map[string]any{"id": "canary", "threshold": 10, "preconditions": []any{
+		map[string]any{"type": "manualApproval"},
+	}}}}, d.GateConfiguration, "the gate progress is left out")
+	disabled := false
+	assert.Equal(t, []DeploymentSafetyConditionSpec{{Type: "MAX_ERROR_RATE", Value: 0.2, Action: "STOP", Enabled: &disabled}}, d.SafetyConditions)
+	require.Len(t, d.Versions.Items, 2)
+	assert.False(t, d.Versions.Items[0].Draft)
+	assert.True(t, d.Versions.Items[1].Draft)
+	assert.Equal(t, "next", d.Versions.Items[1].Description)
+
+	// The export validates and applies to the same tenant without changes
+	manifest := &Manifest{DeploymentManager: spec}
+	assert.Empty(t, validateDeploymentManager(manifest.DeploymentManager))
+	raw, err := yaml.Marshal(manifest)
+	require.NoError(t, err)
+	var reread Manifest
+	require.NoError(t, yaml.Unmarshal(raw, &reread))
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), reread.DeploymentManager))
+	assert.Empty(t, f.writes)
+
+	// Without the Deployment Manager, nothing is exported
+	f.unavailable = true
+	spec, err = exportDeploymentManager(context.Background(), s.Client)
+	require.NoError(t, err)
+	assert.Nil(t, spec)
+}
+
+func TestValidateDeploymentManager(t *testing.T) {
+	resolution := 50
+	errs := validateDeploymentManager(&DeploymentManagerSpec{Deployments: []DeploymentSpec{
+		{Key: "has.dot", Name: "x", GateController: "stepped"},
+		{Key: "a"},
+		{Key: "a", Name: "x", GateController: "stepped"},
+		{Key: "b", Name: "x", GateController: "stepped", Status: "RUNNING", PriorityResolution: &resolution,
+			SafetyConditions: []DeploymentSafetyConditionSpec{{Type: "MAX_ERROR_RATE", Value: 10, Action: "HALT"}},
+			Versions: AdditiveList(
+				DeploymentVersionSpec{Version: "latest"},
+				DeploymentVersionSpec{Version: "1.0"},
+				DeploymentVersionSpec{Version: "1.0"},
+				DeploymentVersionSpec{Version: "2.0", State: DeploymentStateAbsent},
+			),
+			ActiveVersion: "2.0"},
+		// An absent entry keeps its other fields without errors
+		{Key: "c", State: DeploymentStateAbsent, Status: "RUNNING"},
+	}})
+	joined := strings.Join(errs, "\n")
+	for _, want := range []string{
+		`deployments[0]: key "has.dot" may only contain`,
+		"deployments[1]: name is required",
+		"deployments[1]: gateController is required",
+		`deployments[2]: duplicate deployment key "a"`,
+		`deployments[3]: unknown status "RUNNING"`,
+		"deployments[3].priorityResolution: must be between 100 and 10000",
+		`deployments[3].safetyConditions[0]: unknown action "HALT"`,
+		"deployments[3].safetyConditions[0]: value 10 is out of range",
+		`version "latest" is reserved`,
+		`duplicate version "1.0"`,
+		`deployments[3].activeVersion: version "2.0" has state absent`,
+	} {
+		assert.Contains(t, joined, want)
+	}
+	assert.NotContains(t, joined, "deployments[4]")
+}
+
+func TestDeploymentManagerManifestYAML(t *testing.T) {
+	var m Manifest
+	require.NoError(t, yaml.Unmarshal([]byte(`
+deploymentManager:
+  deployments:
+    - key: linux-fleet
+      name: Linux fleet
+      gateController: stepped
+      activeVersion: 1.0.0
+      versions:
+        mode: exact
+        items:
+          - version: 1.0.0
+            modules:
+              - selectionCriteria: [{key: architecture, op: equals, value: arm64}]
+                payload:
+                  firmware: {name: image, version: 1.0.0, url: "https://example.com/image"}
+`), &m))
+	require.Equal(t, 1, m.DeploymentManager.count())
+	d := m.DeploymentManager.Deployments[0]
+	assert.True(t, d.Versions.Exact())
+	assert.Equal(t, "1.0.0", d.Versions.Items[0].Version)
+	assert.Empty(t, validateDeploymentManager(m.DeploymentManager))
+}

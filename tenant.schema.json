@@ -891,6 +891,52 @@
         "repo"
       ]
     },
+    "GlobalRoleAssignmentSpec": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique label of the rule",
+          "examples": [
+            "admins are auditors"
+          ]
+        },
+        "users": {
+          "$ref": "#/$defs/UserSelectorSpec",
+          "description": "Selects the users the rule changes: all criteria must match and any value of a list may match; {} selects every user. Device users are never selected and users with state absent in the users section are left out"
+        },
+        "add": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "Auditors"
+            ]
+          },
+          "type": "array",
+          "description": "Global roles given to the selected users"
+        },
+        "remove": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "Legacy operators"
+            ]
+          },
+          "type": "array",
+          "description": "Global roles taken from the selected users (never from the user running the sync"
+        },
+        "maxUsers": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Fail the rule without changing anyone when it would change the global roles of more users than this (guards against a selector which is wider than intended)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "users"
+      ]
+    },
     "GlobalRoleSpec": {
       "properties": {
         "name": {
@@ -2456,6 +2502,71 @@
         "source"
       ]
     },
+    "UserSelectorSpec": {
+      "properties": {
+        "hasGlobalRole": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Users who have any of these global roles"
+        },
+        "hasAllGlobalRoles": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Users who have all of these global roles"
+        },
+        "lacksGlobalRole": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Users who have none of these global roles"
+        },
+        "userName": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "*@example.com"
+            ]
+          },
+          "type": "array",
+          "description": "Users whose userName matches any of these glob patterns (*"
+        },
+        "email": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "*@example.com"
+            ]
+          },
+          "type": "array",
+          "description": "Users whose email matches any of these glob patterns (*"
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Users with this account state"
+        },
+        "declared": {
+          "type": "boolean",
+          "description": "true: only users declared in the users section of the manifest; false: only users who are not"
+        },
+        "exclude": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "svc-*"
+            ]
+          },
+          "type": "array",
+          "description": "Leave out users whose userName matches any of these glob patterns"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "UserSpec": {
       "anyOf": [
         {
@@ -2673,6 +2784,13 @@
       },
       "type": "array",
       "description": "Users to create/update (or delete with state absent) and give global roles and inventory roles (additive by default: existing roles are never removed unless a user sets inventoryRolesMode exact)"
+    },
+    "globalRoleAssignments": {
+      "items": {
+        "$ref": "#/$defs/GlobalRoleAssignmentSpec"
+      },
+      "type": "array",
+      "description": "Rules which add global roles to (or remove them from) every user matching a selector"
     },
     "loginOptions": {
       "$ref": "#/$defs/LoginOptionsSpec",

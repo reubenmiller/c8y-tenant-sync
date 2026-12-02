@@ -14,8 +14,10 @@ import (
 // deleteSections are the sections whose entries with state absent are
 // deleted together once the last of them has run: the users first (in their
 // own section), then the inventory roles, the global roles and the device
-// groups, so nothing is deleted while a later section still uses it
-var deleteSections = []string{SectionDeviceGroups, SectionGlobalRoles, SectionInventoryRoles, SectionUsers}
+// groups, so nothing is deleted while a later section still uses it. The
+// globalRoleAssignments section is included, so its rules can still match
+// users by a global role which is deleted afterwards.
+var deleteSections = []string{SectionDeviceGroups, SectionGlobalRoles, SectionInventoryRoles, SectionUsers, SectionGlobalRoleAssignments}
 
 // deferredDeleteSection returns the section after which the deferred deletes
 // run: the last of the delete sections which the --only filter selects (empty

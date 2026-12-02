@@ -32,7 +32,7 @@ func TestInitCreatesPackagesFolder(t *testing.T) {
 
 	// The new manifest runs as is
 	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
-	assert.NoError(t, runRoot(t, "run", "-f", manifest))
+	assert.NoError(t, runRoot(t, "run", manifest))
 }
 
 func TestInitKeepsExistingPackagesFolder(t *testing.T) {

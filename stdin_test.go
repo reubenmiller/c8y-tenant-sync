@@ -137,7 +137,7 @@ func TestRunValidateStdinManifest(t *testing.T) {
 	withStdin(t, "tenantOptions:\n  - {category: a, key: b, value: c}\n")
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "validate", "-f", "-")
+		runErr = runRoot(t, "validate", "--manifest", "-")
 	})
 	require.NoError(t, runErr)
 	assert.Contains(t, stdout, "✓ <stdin> is valid")

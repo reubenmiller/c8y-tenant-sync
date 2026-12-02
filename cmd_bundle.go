@@ -39,7 +39,7 @@ must be in the manifest directory or below it.`,
 		ValidArgsFunction: completeManifestFiles,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if manifestFlag != "" && len(args) > 0 {
-				return fmt.Errorf("specify the manifest either with -f or as an argument, not both")
+				return fmt.Errorf("specify the manifest either with --manifest or as an argument, not both")
 			}
 			manifestPath := manifestFlag
 			if len(args) > 0 {
@@ -51,7 +51,7 @@ must be in the manifest directory or below it.`,
 			return runBundle(manifestPath, output, extra)
 		},
 	}
-	cmd.Flags().StringVarP(&manifestFlag, "manifest", "f", "", "Path to the tenant manifest file (default: tenant.yaml)")
+	cmd.Flags().StringVar(&manifestFlag, "manifest", "", "Path to the tenant manifest file (default: tenant.yaml)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Bundle file to write (.tar.gz, .tgz or .zip)")
 	cmd.Flags().StringArrayVar(&extra, "add", nil, "Also add a file or directory (e.g. scripts used by hooks); repeatable")
 	_ = cmd.MarkFlagRequired("output")

@@ -9,7 +9,7 @@ import (
 )
 
 // stdinManifest is the manifest path which reads the manifest from stdin,
-// e.g. "c8y tenant-sync run -f - < tenant.yaml"
+// e.g. "c8y tenant-sync run - < tenant.yaml"
 const stdinManifest = "-"
 
 // stdinManifestName is the name of a manifest read from stdin in the output

@@ -419,7 +419,7 @@ func TestRunCreatesChildTenantWithGeneratedPassword(t *testing.T) {
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--debug")
+		runErr = runRoot(t, "run", manifest, "--debug")
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 
@@ -439,7 +439,7 @@ func TestRunCreatesChildTenantWithGeneratedPassword(t *testing.T) {
 
 	// A second run finds the tenant: nothing is created or generated
 	stdout, _ = captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, stdout)
 	assert.Contains(t, stdout, "[tenants] "+customerDomain+" (unchanged): id: t456")
@@ -454,7 +454,7 @@ func TestRunChildTenantsDryRun(t *testing.T) {
 
 	var runErr error
 	stdout, _ := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--dry")
+		runErr = runRoot(t, "run", manifest, "--dry")
 	})
 	require.NoError(t, runErr, stdout)
 	assert.Contains(t, stdout, "[tenants] "+customerDomain+" (planned)")
@@ -493,7 +493,7 @@ func TestRunCreatesChildTenantAndAppliesManifestToIt(t *testing.T) {
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 
@@ -512,7 +512,7 @@ func TestRunOnlyChildTenants(t *testing.T) {
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--only", "tenants")
+		runErr = runRoot(t, "run", manifest, "--only", "tenants")
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 	assert.Contains(t, stdout, "(created): created: t456")
@@ -527,7 +527,7 @@ func TestRunOnlyChildTenants(t *testing.T) {
 	f2.JSON("POST /tenant/options", http.StatusCreated, map[string]any{})
 	setupRunAgainst(t, f2)
 	stdout, _ = captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", writeManifest(t, childTenantRunManifest+"tenantOptions:\n  - {category: a, key: b, value: c}\n"), "--only", "tenantOptions")
+		runErr = runRoot(t, "run", "--manifest", writeManifest(t, childTenantRunManifest+"tenantOptions:\n  - {category: a, key: b, value: c}\n"), "--only", "tenantOptions")
 	})
 	require.NoError(t, runErr, stdout)
 	assert.NotContains(t, stdout, "[tenants]")

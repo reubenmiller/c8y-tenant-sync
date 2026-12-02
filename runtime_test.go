@@ -99,7 +99,7 @@ func TestRunHonoursC8yDryRun(t *testing.T) {
 	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
 
 	cmd := newRootCmd()
-	cmd.SetArgs([]string{"run", "-f", manifest})
+	cmd.SetArgs([]string{"run", manifest})
 	cmd.SetOut(&bytes.Buffer{})
 	require.NoError(t, cmd.Execute())
 }
@@ -113,7 +113,8 @@ func TestRunFlagValidation(t *testing.T) {
 	for name, args := range map[string][]string{
 		"unknown section":   {"run", manifest, "--only", "nope"},
 		"concurrency range": {"run", manifest, "--concurrency", "0"},
-		"manifest twice":    {"run", "-f", manifest, manifest},
+		"flag and argument": {"run", "--manifest", manifest, manifest},
+		"no -f shorthand":   {"run", "-f", manifest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := newRootCmd()

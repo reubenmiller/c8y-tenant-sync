@@ -335,7 +335,7 @@ hooks:
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", filepath.Join(dir, "tenant.yaml"))
+		runErr = runRoot(t, "run", "--manifest", filepath.Join(dir, "tenant.yaml"))
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 	assert.Contains(t, stdout, "includes "+filepath.Join("shared", "hooks.yaml"))

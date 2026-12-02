@@ -90,38 +90,38 @@ c8y tenant-sync validate tenant.yaml
 c8y tenant-sync validate tenant.yaml --check-sources
 
 # 3. Preview, then apply
-c8y tenant-sync run -f tenant.yaml --dry
-c8y tenant-sync run -f tenant.yaml
+c8y tenant-sync run tenant.yaml --dry
+c8y tenant-sync run tenant.yaml
 ```
 
 `run` uses the active go-c8y-cli session (`init` and `validate` work offline). c8y global flags placed **before** the extension name are applied by c8y, so you can pick another session or turn on dry run for a single call:
 
 ```bash
 # Run against another session in dry run mode
-c8y --session customer1.json --dry tenant-sync run -f tenant.yaml
+c8y --session customer1.json --dry tenant-sync run tenant.yaml
 ```
 
-Flags placed after the extension name (such as `-f`, `--force`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
+Flags placed after the extension name (such as `--manifest`, `--force`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
 
 More examples:
 
 ```bash
 # Only sync specific sections
-c8y tenant-sync run -f tenant.yaml --only firmware,deviceProfiles
+c8y tenant-sync run tenant.yaml --only firmware,deviceProfiles
 
 # Merge several manifests in order (later files win; see "Composing manifests")
-c8y tenant-sync run -f base.yaml -f prod.yaml --dry
+c8y tenant-sync run base.yaml prod.yaml --dry
 
 # Replace existing version binaries (instead of skipping existing versions)
-c8y tenant-sync run -f tenant.yaml --force
+c8y tenant-sync run tenant.yaml --force
 
 # Sync multiple tenants from the same manifest (one session per tenant) ...
-c8y --session tenant-a.json tenant-sync run -f tenant.yaml
-c8y --session tenant-b.json tenant-sync run -f tenant.yaml
+c8y --session tenant-a.json tenant-sync run tenant.yaml
+c8y --session tenant-b.json tenant-sync run tenant.yaml
 
 # ... or apply to other tenants in one run from the parent tenant
 # (see "Target tenants" below)
-c8y tenant-sync run -f tenant.yaml --all-children
+c8y tenant-sync run tenant.yaml --all-children
 ```
 
 Tab completion (commands, flags, `--only` sections and manifest files) works through c8y's own completion.
@@ -163,7 +163,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-f`, `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin (also accepted as a positional argument), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
+| `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin; usually given as a positional argument instead (`run tenant.yaml`), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
 | `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `commands` |
@@ -190,7 +190,7 @@ Sections are applied in a fixed order: child tenants (once, before the targets a
 `--report FILE` writes a record of the run: what changed per tenant, what failed, and the counts per action. The format comes from the file extension (`.json` or `.md`), or from `--report-format json|markdown`, which applies to all `--report` files. Repeat the flag to write both formats in one run:
 
 ```sh
-c8y tenant-sync run -f tenant.yaml --report report.json --report report.md
+c8y tenant-sync run tenant.yaml --report report.json --report report.md
 ```
 
 - The report is written in dry-run mode and also when items fail or the run is aborted (e.g. by a failing pre hook). It is not written when the run stops before syncing, e.g. for an invalid manifest.
@@ -242,7 +242,7 @@ The Markdown report has a heading with the status, the run details, a table of c
 In GitHub Actions the step summary is written automatically. Upload the JSON report as an artifact, also when the sync fails:
 
 ```yaml
-      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run -f tenant.yaml --report tenant-sync-report.json
+      - run: go run github.com/reubenmiller/c8y-tenant-sync@latest run tenant.yaml --report tenant-sync-report.json
         env:
           C8Y_BASEURL: ${{ secrets.C8Y_BASEURL }}
           C8Y_TENANT: ${{ secrets.C8Y_TENANT }}
@@ -272,7 +272,7 @@ creation_rules:
 ```bash
 sops --encrypt --in-place tenant.yaml   # encrypt (or edit it with: sops tenant.yaml)
 c8y tenant-sync validate tenant.yaml    # decrypts with your key
-c8y tenant-sync run -f tenant.yaml
+c8y tenant-sync run tenant.yaml
 ```
 
 - `sops` must be installed (or set `TENANT_SYNC_SOPS` to its path) wherever an encrypted manifest is validated or applied, including CI.
@@ -350,7 +350,7 @@ tenantOptions:
 
 ```bash
 c8y tenant-sync export -o tenant.yaml
-c8y tenant-sync run -f tenant.yaml --dry   # nothing to change on the same tenant
+c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 ```
 
 | Section | What is exported |
@@ -483,7 +483,7 @@ tenantOptions:
 
 ```bash
 c8y tenant-sync validate prod.yaml   # lists the included files
-c8y tenant-sync run -f prod.yaml --dry
+c8y tenant-sync run prod.yaml --dry
 ```
 
 Rules:
@@ -503,18 +503,18 @@ Duplicates within a single file are still validation errors, so a duplicate is o
 
 #### Several manifests on the command line
 
-`run` and `validate` also accept several manifests, as repeated `-f` flags or as arguments (not both in one call):
+`run` and `validate` also accept several manifests, as arguments or as repeated `--manifest` flags (not both in one call):
 
 ```bash
-c8y tenant-sync run -f base.yaml -f prod.yaml --dry
+c8y tenant-sync run base.yaml prod.yaml --dry
 c8y tenant-sync validate base.yaml customer-a.yaml
 ```
 
-The files are merged in the given order with the same rules as `include`: each file is merged with its own includes first, and later files win. A file given twice, or already included by an earlier file, is merged once. Relative paths, hooks and commands of each file use that file's directory. The default secrets file belongs to the first manifest (`base.yaml` → `base.secrets.yaml`), and the run header lists every manifest. Repeated `-f` values are not split on commas, so file names may contain commas.
+The files are merged in the given order with the same rules as `include`: each file is merged with its own includes first, and later files win. A file given twice, or already included by an earlier file, is merged once. Relative paths, hooks and commands of each file use that file's directory. The default secrets file belongs to the first manifest (`base.yaml` → `base.secrets.yaml`), and the run header lists every manifest. Arguments and repeated `--manifest` values are not split on commas, so file names may contain commas.
 
 When to use which:
 
-- Use `include` when a manifest always needs its base, e.g. `prod.yaml` is never applied without `base/common.yaml`. The composition is then part of the reviewed file, and `run -f prod.yaml` is enough.
+- Use `include` when a manifest always needs its base, e.g. `prod.yaml` is never applied without `base/common.yaml`. The composition is then part of the reviewed file, and `run prod.yaml` is enough.
 - Use several files on the command line to combine independent manifests per call, e.g. a CI job which applies `base.yaml` with a different customer file for each tenant, or a local overlay file which is not committed.
 
 #### Remote manifests
@@ -549,15 +549,15 @@ Rules:
 Use `-` as the manifest to read it from stdin, for example from another tool which generates or templates the manifest:
 
 ```bash
-c8y tenant-sync run -f - --dry < tenant.yaml
-envsubst < tenant.tmpl.yaml | c8y tenant-sync run -f -
+c8y tenant-sync run - --dry < tenant.yaml
+envsubst < tenant.tmpl.yaml | c8y tenant-sync run -
 ```
 
 Rules:
 
 - **Paths**: relative include paths, `source.path` values, hooks and commands are based on the current directory.
-- **Hooks and commands**: they run like those of a local file, without `--allow-remote-commands`. stdin is your own input, so only pipe manifests you trust: `curl ... | c8y tenant-sync run -f -` skips the checks which apply to a [remote manifest](#remote-manifests).
-- **Merging**: `-` can be combined with other manifests and is merged at its position, e.g. `-f base.yaml -f -`. stdin is read once, so giving `-` twice merges it once.
+- **Hooks and commands**: they run like those of a local file, without `--allow-remote-commands`. stdin is your own input, so only pipe manifests you trust: `curl ... | c8y tenant-sync run -` skips the checks which apply to a [remote manifest](#remote-manifests).
+- **Merging**: `-` can be combined with other manifests and is merged at its position, e.g. `run base.yaml -`. stdin is read once, so giving `-` twice merges it once.
 - **Encryption**: a manifest encrypted with sops is decrypted like a file.
 - **Secrets file**: when the main manifest is `-`, the default secrets file is `tenant.secrets.yaml` in the current directory. Use `--secrets-file` to pick another file.
 - **Not for bundles**: `bundle` needs a manifest file.
@@ -2056,15 +2056,15 @@ targets:
 The selection can be overridden from the command line (any target flag replaces the manifest's selection entirely):
 
 ```bash
-c8y tenant-sync run -f tenant.yaml --all-children
-c8y tenant-sync run -f tenant.yaml --target t12345 --target child.example.com
-c8y tenant-sync run -f tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
+c8y tenant-sync run tenant.yaml --all-children
+c8y tenant-sync run tenant.yaml --target t12345 --target child.example.com
+c8y tenant-sync run tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
 ```
 
 The same manifest can also be run from inside one of its target tenants. A `targets` entry which is the tenant of the session (by ID or domain) is applied as the current tenant, with the session's credentials, since a tenant can only look up its child tenants. To apply a manifest to the session's tenant only, whatever its targets section selects, use `--ignore-targets`:
 
 ```bash
-c8y tenant-sync run -f tenant.yaml --ignore-targets
+c8y tenant-sync run tenant.yaml --ignore-targets
 ```
 
 Application subscriptions and feature toggles are managed directly from the parent (their APIs address the target tenant by ID). Everything else (tenant options, software/firmware/configuration repositories, device profiles, hooks) runs *inside* each target tenant and therefore needs per-tenant credentials, configured via `targets.credentials`:
@@ -2134,8 +2134,8 @@ globalRoles:
 ```
 
 ```bash
-c8y tenant-sync run -f customer-a.yaml --dry   # preview, nothing is written
-c8y tenant-sync run -f customer-a.yaml
+c8y tenant-sync run customer-a.yaml --dry   # preview, nothing is written
+c8y tenant-sync run customer-a.yaml
 ```
 
 ```
@@ -2339,7 +2339,7 @@ jobs:
           showTenant: false
           extensions: |
             reubenmiller/c8y-tenant-sync@v0.11.1
-      - run: c8y tenant-sync run -f tenant.yaml
+      - run: c8y tenant-sync run tenant.yaml
         env:
           C8Y_HOST: ${{ vars.C8Y_HOST }}
           C8Y_USER: ${{ secrets.C8Y_USER }}

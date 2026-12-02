@@ -353,7 +353,10 @@ func actionFromResult(status op.Status, meta map[string]any) Action {
 // features sections always run with the base credentials (their APIs address
 // other tenants by ID from the parent); all other sections run with the
 // target tenant's own credentials.
-func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) error {
+//
+// Credentials provisioned for the targets (the serviceUser mode) are dropped
+// once the targets are done, also when the run fails or is interrupted.
+func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (err error) {
 	// The tenantAdmin credentials mode logs in with the admin credentials of
 	// the tenants section, also when the section itself is not applied
 	s.tenantSpecs = manifest.Tenants
@@ -379,13 +382,32 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) e
 		// resolving it
 		targets = dryRunTargets(spec)
 	} else {
-		var err error
 		targets, err = s.resolveTargets(ctx, spec)
 		if err != nil {
 			return err
 		}
-		if err := s.resolveTargetCredentials(ctx, targets, spec); err != nil {
-			return err
+		var creds *TargetCredentials
+		if spec != nil {
+			creds = spec.Credentials
+		}
+		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, only, creds))
+		if release != nil {
+			defer func() {
+				// The run may have been interrupted (ctx cancelled): the
+				// cleanup still gets its own time to finish
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credentialsReleaseTimeout)
+				defer cancel()
+				for i := range targets {
+					targets[i].Auth = nil
+				}
+				if releaseErr := release(releaseCtx); releaseErr != nil {
+					fmt.Fprintf(os.Stderr, "⚠️  %s\n", releaseErr)
+					err = errors.Join(err, releaseErr)
+				}
+			}()
+		}
+		if credErr != nil {
+			return credErr
 		}
 	}
 

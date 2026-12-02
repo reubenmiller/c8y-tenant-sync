@@ -49,6 +49,34 @@ func (s *Syncer) resolveTenantAdminCredentials(ctx context.Context, targets []Ta
 	return nil
 }
 
+// resolveKnownTenantAdminCredentials is the first step of the auto
+// credentials mode: it logs in to every target whose tenants entry has a
+// known admin password (e.g. a tenant created by the tenants section with a
+// generated password) and leaves the other targets without credentials, for
+// the serviceUser credentials. A target without a tenants entry is skipped
+// without a login attempt.
+func (s *Syncer) resolveKnownTenantAdminCredentials(ctx context.Context, targets []Target) {
+	for i := range targets {
+		target := &targets[i]
+		if target.Current || target.Auth != nil {
+			continue
+		}
+		if _, _, ok := s.tenantSpecFor(*target); !ok {
+			continue
+		}
+		auth, created, err := s.tenantAdminAuth(*target)
+		if err == nil {
+			err = s.checkTenantAdminLogin(ctx, auth, created)
+		}
+		if err != nil {
+			fmt.Printf("🔑 %s: using a service user, the admin credentials of its tenants entry can't be used: %s\n", target.Label(), err)
+			continue
+		}
+		fmt.Printf("🔑 %s: using the admin credentials of its tenants entry (%s)\n", target.Label(), auth.Username)
+		target.Auth = &auth
+	}
+}
+
 // tenantAdminAuth returns the admin credentials of the tenants entry which
 // matches the target (by ID, then by domain), and whether the tenant was
 // created in this run

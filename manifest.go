@@ -127,10 +127,14 @@ const (
 	// credentials of its entry in the tenants section (e.g. a generated
 	// password stored in the secrets file)
 	CredentialsModeTenantAdmin = "tenantAdmin"
+	// CredentialsModeAuto uses the tenantAdmin credentials for the targets
+	// whose tenants entry has a known admin password that logs in, and the
+	// serviceUser credentials for all other targets
+	CredentialsModeAuto = "auto"
 )
 
 // DefaultCredentialsApplication is the name of the placeholder microservice
-// created in serviceUser mode
+// of earlier versions, and the prefix of the temporary applications
 const DefaultCredentialsApplication = "tenant-sync"
 
 // TargetsSpec selects which tenants the manifest is applied to. The selection
@@ -198,11 +202,24 @@ type TargetCredentials struct {
 	// placeholder microservice owned by the current tenant, subscribes it to
 	// each target and uses the resulting per-tenant service users; sessions
 	// reads go-c8y-cli session files.
-	Mode string `yaml:"mode" json:"mode,omitempty" jsonschema:"description=Credential source for other tenants (defaults to serviceUser). tenantAdmin uses the admin credentials of the matching tenants entry,enum=serviceUser,enum=sessions,enum=tenantAdmin"`
+	Mode string `yaml:"mode" json:"mode,omitempty" jsonschema:"description=Credential source for other tenants (defaults to serviceUser). tenantAdmin uses the admin credentials of the matching tenants entry. auto uses those admin credentials where they are known and log in (e.g. tenants created by the tenants section) and serviceUser for the other tenants,enum=serviceUser,enum=sessions,enum=tenantAdmin,enum=auto"`
 
 	// Application is the name of the placeholder microservice used in
-	// serviceUser mode (created if missing; defaults to tenant-sync)
-	Application string `yaml:"application" json:"application,omitempty" jsonschema:"description=Name of the placeholder microservice used in serviceUser mode (created if missing; defaults to tenant-sync)"`
+	// serviceUser mode. Without a name, every run creates a temporary
+	// application with a unique name and deletes it afterwards. A named
+	// application is created if missing and kept, but unsubscribed from
+	// the targets after the run unless KeepSubscriptions is set.
+	Application string `yaml:"application" json:"application,omitempty" jsonschema:"description=Name of the placeholder microservice used in serviceUser mode (created if missing and kept between runs; its subscriptions are removed after the run unless keepSubscriptions is true). Without a name a temporary application with a unique name is created and deleted after the run. At most 22 characters,maxLength=22"`
+
+	// KeepSubscriptions keeps the named application subscribed to the
+	// targets after the run (so its service users stay valid), and then
+	// requests the roles of all sections so different manifests don't
+	// change its roles back and forth
+	KeepSubscriptions bool `yaml:"keepSubscriptions" json:"keepSubscriptions,omitempty" jsonschema:"description=serviceUser mode: keep the application subscribed to the target tenants after the run, so its service users (with the roles of all sections) stay valid between runs. Requires application"`
+
+	// Roles are requested for the service users in addition to the roles
+	// of the sections the manifest uses (e.g. for commands or hooks)
+	Roles []string `yaml:"roles" json:"roles,omitempty" jsonschema:"description=serviceUser mode: additional roles for the service users, on top of the roles of the sections the manifest uses (e.g. for commands and hooks which call other APIs),example=ROLE_ALARM_ADMIN"`
 
 	// SessionHome is the directory containing go-c8y-cli session files used
 	// in sessions mode (defaults to $C8Y_SESSION_HOME and then ~/.cumulocity)
@@ -221,10 +238,21 @@ func (t *TargetsSpec) Validate() error {
 	}
 	if t.Credentials != nil {
 		switch t.Credentials.Mode {
-		case "", CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin:
+		case "", CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin, CredentialsModeAuto:
 		default:
-			return fmt.Errorf("unknown credentials mode %q: supported modes are %s, %s and %s",
-				t.Credentials.Mode, CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin)
+			return fmt.Errorf("unknown credentials mode %q: supported modes are %s, %s, %s and %s",
+				t.Credentials.Mode, CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin, CredentialsModeAuto)
+		}
+		if name := strings.TrimSpace(t.Credentials.Application); len(name) > maxApplicationNameLength {
+			return fmt.Errorf("credentials.application %q has %d characters: microservice names must be under 23 characters", name, len(name))
+		}
+		if t.Credentials.KeepSubscriptions && strings.TrimSpace(t.Credentials.Application) == "" {
+			return fmt.Errorf("credentials.keepSubscriptions requires credentials.application: the temporary application of a run without one is always deleted")
+		}
+		for _, role := range t.Credentials.Roles {
+			if !strings.HasPrefix(strings.TrimSpace(role), "ROLE_") {
+				return fmt.Errorf("credentials.roles: %q is not a role (roles start with ROLE_)", role)
+			}
 		}
 	}
 	return nil

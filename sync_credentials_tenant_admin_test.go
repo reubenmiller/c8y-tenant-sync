@@ -159,5 +159,5 @@ func TestTenantAdminCredentialsModeIsValid(t *testing.T) {
 	_, err := LoadManifest(writeManifest(t, "targets:\n  allChildren: true\n  credentials:\n    mode: tenantAdmin\n"))
 	assert.NoError(t, err)
 	_, err = LoadManifest(writeManifest(t, "targets:\n  allChildren: true\n  credentials:\n    mode: admin\n"))
-	assert.ErrorContains(t, err, "supported modes are serviceUser, sessions and tenantAdmin")
+	assert.ErrorContains(t, err, "supported modes are serviceUser, sessions, tenantAdmin and auto")
 }

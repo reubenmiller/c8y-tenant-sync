@@ -59,11 +59,10 @@ var sectionServiceUserRoles = map[string][]string{
 	SectionCommands:       nil, // shell commands
 }
 
-// serviceUserRequiredRoles are the permissions requested for the placeholder
-// microservice's service users: the roles of all sections. The list does not
-// depend on the manifest, so different manifests applied with the same
-// placeholder application don't change its roles back and forth (which
-// would re-subscribe the target tenants on every run).
+// serviceUserRequiredRoles are the roles of all sections. A run requests
+// only the roles of the sections its manifest uses (see
+// serviceUserRolesFor), except when it keeps its subscriptions between runs
+// or runs commands or hooks.
 var serviceUserRequiredRoles = func() []string {
 	seen := map[string]bool{}
 	var roles []string
@@ -79,9 +78,20 @@ var serviceUserRequiredRoles = func() []string {
 	return roles
 }()
 
+// releaseCredentials drops the credentials obtained for the targets once the
+// run is done (nil when there is nothing to drop)
+type releaseCredentials func(ctx context.Context) error
+
+// credentialsReleaseTimeout bounds the cleanup after the run, which also
+// runs when the run was interrupted
+var credentialsReleaseTimeout = 2 * time.Minute
+
 // resolveTargetCredentials obtains credentials for every target that is not
-// the current tenant and stores them on the targets in place
-func (s *Syncer) resolveTargetCredentials(ctx context.Context, targets []Target, spec *TargetsSpec) error {
+// the current tenant and stores them on the targets in place. roles are the
+// roles the service users need (serviceUser mode). The returned release,
+// when not nil, must be called after the run, also when an error is
+// returned (credentials may have been provisioned before the error).
+func (s *Syncer) resolveTargetCredentials(ctx context.Context, targets []Target, spec *TargetsSpec, roles []string) (releaseCredentials, error) {
 	needed := false
 	for _, target := range targets {
 		if !target.Current && target.Auth == nil {
@@ -90,62 +100,94 @@ func (s *Syncer) resolveTargetCredentials(ctx context.Context, targets []Target,
 		}
 	}
 	if !needed {
-		return nil
+		return nil, nil
 	}
 
 	switch spec.CredentialsMode() {
 	case CredentialsModeSessions:
-		return s.resolveSessionCredentials(targets, spec)
+		return nil, s.resolveSessionCredentials(targets, spec)
 	case CredentialsModeTenantAdmin:
-		return s.resolveTenantAdminCredentials(ctx, targets)
+		return nil, s.resolveTenantAdminCredentials(ctx, targets)
+	case CredentialsModeAuto:
+		s.resolveKnownTenantAdminCredentials(ctx, targets)
+		for _, target := range targets {
+			if !target.Current && target.Auth == nil {
+				return s.resolveServiceUserCredentials(ctx, targets, spec, roles)
+			}
+		}
+		return nil, nil
 	default:
-		return s.resolveServiceUserCredentials(ctx, targets, spec)
+		return s.resolveServiceUserCredentials(ctx, targets, spec, roles)
 	}
 }
 
 // resolveServiceUserCredentials provisions a placeholder microservice (owned
-// by the current tenant), subscribes it to every target tenant and uses the
-// resulting per-tenant service users as credentials. This is the same pattern
-// go-c8y-cli uses for "microservice service user" sessions.
+// by the current tenant) with the given roles, subscribes it to every target
+// tenant and uses the resulting per-tenant service users as credentials.
+// This is the same pattern go-c8y-cli uses for "microservice service user"
+// sessions.
 //
-// Side effects (idempotent, left in place between runs): one MICROSERVICE
-// application in the current tenant and one subscription per target tenant.
-func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Target, spec *TargetsSpec) error {
-	name := DefaultCredentialsApplication
-	if spec.Credentials != nil && spec.Credentials.Application != "" {
-		name = spec.Credentials.Application
+// Without credentials.application the microservice is temporary: it gets a
+// unique name (so concurrent runs don't clash) and the returned release
+// deletes it, which removes its subscriptions and so its service users. A
+// named microservice is kept, and release unsubscribes it from the targets
+// (which removes the service users) unless keepSubscriptions is set.
+func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Target, spec *TargetsSpec, roles []string) (releaseCredentials, error) {
+	creds := spec.Credentials
+	if creds == nil {
+		creds = &TargetCredentials{}
 	}
-
-	// Ensure the placeholder microservice exists with the required roles
-	existing, found := s.Client.Microservices.FindFirst(ctx, microservices.ListOptions{Name: name})
-	if existing.Err != nil {
-		return fmt.Errorf("failed to look up credentials application %q: %w", name, existing.Err)
-	}
+	name := strings.TrimSpace(creds.Application)
+	temporary := name == ""
 
 	var appID, selfLink string
-	rolesUpToDate := false
-	if found {
-		appID = existing.Data.ID()
-		selfLink = existing.Data.Self()
-		rolesUpToDate = stringSetEqual(existing.Data.RequiredRoles(), serviceUserRequiredRoles)
-	} else {
+	var subscribed []string
+	var release releaseCredentials
+	if temporary {
+		s.removeStaleTemporaryApplications(ctx, time.Now())
+		var err error
+		if name, err = newTemporaryApplicationName(time.Now()); err != nil {
+			return nil, err
+		}
 		app := model.NewMicroservice(name)
 		app.ContextPath = name
+		app.RequiredRoles = roles
 		created := s.Client.Microservices.Create(ctx, app)
 		if created.Err != nil {
-			return fmt.Errorf("failed to create credentials application %q: %w", name, created.Err)
+			return nil, fmt.Errorf("failed to create the temporary credentials application %q: %w", name, created.Err)
 		}
 		appID = created.Data.ID()
 		selfLink = created.Data.Self()
-		fmt.Printf("🔑 Created credentials application %q (%s)\n", name, appID)
-	}
-
-	if !rolesUpToDate {
-		update := s.Client.Microservices.Update(ctx, appID, &model.Microservice{
-			RequiredRoles: serviceUserRequiredRoles,
-		})
-		if update.Err != nil {
-			return fmt.Errorf("failed to update required roles of credentials application %q: %w", name, update.Err)
+		fmt.Printf("🔑 Created temporary credentials application %q (%s) with %d role(s)\n", name, appID, len(roles))
+		slog.Info("Service user roles", "roles", strings.Join(roles, ","))
+		release = func(ctx context.Context) error {
+			// force unsubscribes every tenant first, which removes the
+			// service users
+			if deleted := s.Client.Microservices.Delete(ctx, appID, microservices.DeleteOptions{Force: true}); deleted.Err != nil {
+				return fmt.Errorf("failed to delete the temporary credentials application %q (%s): %w; delete it to remove its service users from the target tenants", name, appID, deleted.Err)
+			}
+			fmt.Printf("🔑 Deleted temporary credentials application %q (service users removed)\n", name)
+			return nil
+		}
+	} else {
+		var err error
+		if appID, selfLink, err = s.ensureCredentialsApplication(ctx, name, roles); err != nil {
+			return nil, err
+		}
+		if !creds.KeepSubscriptions {
+			release = func(ctx context.Context) error {
+				var errs []string
+				for _, tenantID := range subscribed {
+					if result := s.Client.Microservices.Unsubscribe(ctx, tenantID, appID); result.Err != nil {
+						errs = append(errs, fmt.Sprintf("%s: %s", tenantID, result.Err))
+					}
+				}
+				if len(errs) > 0 {
+					return fmt.Errorf("failed to unsubscribe credentials application %q, so its service users still exist in:\n  - %s", name, strings.Join(errs, "\n  - "))
+				}
+				fmt.Printf("🔑 Unsubscribed credentials application %q from %d tenant(s) (service users removed)\n", name, len(subscribed))
+				return nil
+			}
 		}
 	}
 
@@ -156,14 +198,15 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		}
 		result := s.Client.Microservices.Subscribe(ctx, target.TenantID, selfLink)
 		if result.Err != nil {
-			return fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, target.TenantID, result.Err)
+			return release, fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, target.TenantID, result.Err)
 		}
+		subscribed = append(subscribed, target.TenantID)
 	}
 
 	// Fetch the per-tenant service users via the application bootstrap user
 	bootstrap := s.Client.Microservices.BootstrapUser.Get(ctx, appID)
 	if bootstrap.Err != nil {
-		return fmt.Errorf("failed to get bootstrap user of credentials application %q: %w", name, bootstrap.Err)
+		return release, fmt.Errorf("failed to get bootstrap user of credentials application %q: %w", name, bootstrap.Err)
 	}
 
 	bootstrapClient := api.NewClient(api.ClientOptions{
@@ -178,26 +221,30 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 
 	users, err := fetchServiceUsers(ctx, bootstrapClient, name, targets)
 	if err != nil {
-		return err
+		return release, err
 	}
 
 	// Required roles are granted to a tenant's service user when the tenant
-	// is subscribed, so tenants subscribed before the roles changed (e.g.
-	// by an older version of this tool) are subscribed again
-	if outdated := s.tenantsMissingServiceUserRoles(ctx, targets, users); len(outdated) > 0 {
-		for _, tenantID := range outdated {
-			fmt.Printf("🔑 Re-subscribing credentials application %q to tenant %s to grant the required roles\n", name, tenantID)
-			if result := s.Client.Microservices.Unsubscribe(ctx, tenantID, appID); result.Err != nil {
-				return fmt.Errorf("failed to unsubscribe credentials application %q from tenant %s: %w", name, tenantID, result.Err)
+	// is subscribed, so tenants subscribed while the application had other
+	// roles (by an older version of this tool, an earlier manifest or a run
+	// which was killed before its cleanup) are subscribed again. A
+	// temporary application is always new, so its subscriptions are too.
+	if !temporary {
+		if outdated := s.tenantsWithOtherServiceUserRoles(ctx, targets, users, roles); len(outdated) > 0 {
+			for _, tenantID := range outdated {
+				fmt.Printf("🔑 Re-subscribing credentials application %q to tenant %s to grant the required roles\n", name, tenantID)
+				if result := s.Client.Microservices.Unsubscribe(ctx, tenantID, appID); result.Err != nil {
+					return release, fmt.Errorf("failed to unsubscribe credentials application %q from tenant %s: %w", name, tenantID, result.Err)
+				}
+				if result := s.Client.Microservices.Subscribe(ctx, tenantID, selfLink); result.Err != nil {
+					return release, fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, tenantID, result.Err)
+				}
+				delete(users, tenantID)
 			}
-			if result := s.Client.Microservices.Subscribe(ctx, tenantID, selfLink); result.Err != nil {
-				return fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, tenantID, result.Err)
+			// The new subscriptions have new service users
+			if users, err = fetchServiceUsers(ctx, bootstrapClient, name, targets); err != nil {
+				return release, err
 			}
-			delete(users, tenantID)
-		}
-		// The new subscriptions have new service users
-		if users, err = fetchServiceUsers(ctx, bootstrapClient, name, targets); err != nil {
-			return err
 		}
 	}
 
@@ -208,7 +255,43 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		auth := users[targets[i].TenantID]
 		targets[i].Auth = &auth
 	}
-	return nil
+	return release, nil
+}
+
+// ensureCredentialsApplication finds or creates the named placeholder
+// microservice and sets its required roles
+func (s *Syncer) ensureCredentialsApplication(ctx context.Context, name string, roles []string) (appID, selfLink string, err error) {
+	existing, found := s.Client.Microservices.FindFirst(ctx, microservices.ListOptions{Name: name})
+	if existing.Err != nil {
+		return "", "", fmt.Errorf("failed to look up credentials application %q: %w", name, existing.Err)
+	}
+
+	rolesUpToDate := false
+	if found {
+		appID = existing.Data.ID()
+		selfLink = existing.Data.Self()
+		rolesUpToDate = stringSetEqual(existing.Data.RequiredRoles(), roles)
+	} else {
+		app := model.NewMicroservice(name)
+		app.ContextPath = name
+		created := s.Client.Microservices.Create(ctx, app)
+		if created.Err != nil {
+			return "", "", fmt.Errorf("failed to create credentials application %q: %w", name, created.Err)
+		}
+		appID = created.Data.ID()
+		selfLink = created.Data.Self()
+		fmt.Printf("🔑 Created credentials application %q (%s)\n", name, appID)
+	}
+
+	if !rolesUpToDate {
+		update := s.Client.Microservices.Update(ctx, appID, &model.Microservice{
+			RequiredRoles: roles,
+		})
+		if update.Err != nil {
+			return "", "", fmt.Errorf("failed to update required roles of credentials application %q: %w", name, update.Err)
+		}
+	}
+	return appID, selfLink, nil
 }
 
 // goc8ycliSession is the subset of a go-c8y-cli session file used as
@@ -408,10 +491,15 @@ func fetchServiceUsers(ctx context.Context, bootstrapClient *api.Client, name st
 // in tests)
 var serviceUserRetryDelay = 2 * time.Second
 
-// tenantsMissingServiceUserRoles returns the target tenants whose service
-// user lacks one of the required roles. A tenant whose roles can't be read
-// is not reported: the sections then report any missing permission.
-func (s *Syncer) tenantsMissingServiceUserRoles(ctx context.Context, targets []Target, users map[string]authentication.AuthOptions) []string {
+// tenantsWithOtherServiceUserRoles returns the target tenants whose service
+// user lacks one of the required roles, or has a section role which this run
+// doesn't need (so the credentials stay minimal). A tenant whose roles can't
+// be read is not reported: the sections then report any missing permission.
+func (s *Syncer) tenantsWithOtherServiceUserRoles(ctx context.Context, targets []Target, users map[string]authentication.AuthOptions, roles []string) []string {
+	want := map[string]bool{}
+	for _, role := range roles {
+		want[role] = true
+	}
 	var outdated []string
 	for _, target := range targets {
 		auth, ok := users[target.TenantID]
@@ -427,11 +515,19 @@ func (s *Syncer) tenantsMissingServiceUserRoles(ctx context.Context, targets []T
 		for _, role := range user.Data.Get("effectiveRoles").Array() {
 			have[role.Get("id").String()] = true
 		}
-		for _, role := range serviceUserRequiredRoles {
+		differs := false
+		for role := range want {
 			if !have[role] {
-				outdated = append(outdated, target.TenantID)
-				break
+				differs = true
 			}
+		}
+		for _, role := range serviceUserRequiredRoles {
+			if have[role] && !want[role] {
+				differs = true
+			}
+		}
+		if differs {
+			outdated = append(outdated, target.TenantID)
 		}
 	}
 	return outdated

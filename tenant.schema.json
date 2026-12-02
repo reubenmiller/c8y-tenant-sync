@@ -2164,13 +2164,29 @@
           "enum": [
             "serviceUser",
             "sessions",
-            "tenantAdmin"
+            "tenantAdmin",
+            "auto"
           ],
-          "description": "Credential source for other tenants (defaults to serviceUser). tenantAdmin uses the admin credentials of the matching tenants entry"
+          "description": "Credential source for other tenants (defaults to serviceUser). tenantAdmin uses the admin credentials of the matching tenants entry. auto uses those admin credentials where they are known and log in (e.g. tenants created by the tenants section) and serviceUser for the other tenants"
         },
         "application": {
           "type": "string",
-          "description": "Name of the placeholder microservice used in serviceUser mode (created if missing; defaults to tenant-sync)"
+          "maxLength": 22,
+          "description": "Name of the placeholder microservice used in serviceUser mode (created if missing and kept between runs; its subscriptions are removed after the run unless keepSubscriptions is true). Without a name a temporary application with a unique name is created and deleted after the run. At most 22 characters"
+        },
+        "keepSubscriptions": {
+          "type": "boolean",
+          "description": "serviceUser mode: keep the application subscribed to the target tenants after the run"
+        },
+        "roles": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "ROLE_ALARM_ADMIN"
+            ]
+          },
+          "type": "array",
+          "description": "serviceUser mode: additional roles for the service users"
         },
         "sessionHome": {
           "type": "string",

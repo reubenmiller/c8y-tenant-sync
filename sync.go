@@ -128,6 +128,16 @@ type ChangeResult struct {
 	Action  Action
 	Detail  string
 	Err     error
+	// Attempts is the number of attempts the item took when it failed at
+	// least once and --retry-failed applied it again (0 otherwise)
+	Attempts int
+
+	// target is the label of the target tenant the item belongs to (empty
+	// for the tenants section), also in single-tenant runs
+	target string
+	// final marks a failure which is never retried (a failed hook, or a
+	// microservice which didn't become ready)
+	final bool
 }
 
 // DisplayItem returns the item prefixed with the tenant label (when set), as
@@ -167,6 +177,19 @@ type Syncer struct {
 	WaitMode string
 
 	Results []ChangeResult
+
+	// RetryFailed is how often the failed parts of a run are applied again
+	// (--retry-failed), and RetryDelay the wait before the first retry,
+	// doubled for each further one (0: no wait)
+	RetryFailed int
+	RetryDelay  time.Duration
+
+	// retry selects what the current attempt applies again (nil: the first
+	// attempt applies everything), and attempt records how far it got
+	retry   *retryPlan
+	attempt *attemptState
+	// lastAttempt holds the results of the latest attempt only
+	lastAttempt []ChangeResult
 
 	// activeTarget is the tenant currently being applied
 	activeTarget *Target
@@ -240,11 +263,15 @@ func (s *Syncer) recordLocked(section, item string, action Action, detail string
 	if err != nil {
 		action = ActionFailed
 	}
-	var tenant string
-	if s.multiTarget && s.activeTarget != nil {
-		tenant = s.activeTarget.Label()
+	var tenant, target string
+	if s.activeTarget != nil {
+		target = s.activeTarget.Label()
+		if s.multiTarget {
+			tenant = target
+		}
 	}
 	result := ChangeResult{
+		target:  target,
 		Tenant:  tenant,
 		Section: section,
 		Item:    item,
@@ -392,14 +419,17 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	// The tenantAdmin credentials mode logs in with the admin credentials of
 	// the tenants section, also when the section itself is not applied
 	s.tenantSpecs = manifest.Tenants
+	s.activeTarget = nil
 	if spec := cmp.Or(s.Targets, manifest.Targets); spec != nil && spec.Credentials != nil {
 		s.credentialsApplication = strings.TrimSpace(spec.Credentials.Application)
 	}
-	if sectionEnabled(only, SectionTenants) {
-		if err := s.applyChildTenants(ctx, manifest); err != nil {
+	if s.retry.appliesTenants(only) {
+		err := s.applyChildTenants(ctx, manifest)
+		s.attempt.tenantsDone(err)
+		if err != nil {
 			return err
 		}
-		if onlySections(only, SectionTenants) {
+		if s.retry.onlyTenants(only) {
 			// Nothing else to apply: the targets are not resolved (which
 			// could provision credentials in the target tenants)
 			return nil
@@ -421,11 +451,20 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		if err != nil {
 			return err
 		}
+	}
+
+	// Labels name the tenants whenever the full run covers other tenants,
+	// also on a retry of only some of them
+	s.multiTarget = len(targets) > 1 || (len(targets) == 1 && !targets[0].Current)
+	targets = s.retry.selectTargets(targets)
+	s.attempt.targetsResolved(targets)
+
+	if !s.DryRun && len(targets) > 0 {
 		var creds *TargetCredentials
 		if spec != nil {
 			creds = spec.Credentials
 		}
-		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, only, creds))
+		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, s.retry.sections(only), creds))
 		if release != nil {
 			defer func() {
 				// The run may have been interrupted (ctx cancelled): the
@@ -446,8 +485,6 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		}
 	}
 
-	s.multiTarget = len(targets) > 1 || (len(targets) == 1 && !targets[0].Current)
-
 	for i := range targets {
 		s.activeTarget = &targets[i]
 		targetCtx := ctx
@@ -457,7 +494,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		if s.multiTarget {
 			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Description())
 		}
-		if err := s.applyTarget(targetCtx, ctx, manifest, only); err != nil {
+		if err := s.applyTarget(targetCtx, ctx, manifest, s.retry.targetSections(targets[i].Label(), only)); err != nil {
 			// The microservices uploaded so far are still waited for,
 			// so the report tells whether they started
 			s.WaitForMicroservices(ctx)
@@ -568,6 +605,7 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 		}
 
 		s.runHooks(ctx, "sections."+section+".post", sectionHooks.Post)
+		s.attempt.sectionDone(s.activeTarget, section, err)
 
 		if err != nil {
 			return fmt.Errorf("%s: %w", section, err)

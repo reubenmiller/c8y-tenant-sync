@@ -43,6 +43,10 @@ type runOptions struct {
 	// manifest's requests section applies otherwise)
 	retries *int
 	timeout *time.Duration
+	// retryFailed is how often the failed parts of the run are applied
+	// again, and retryFailedDelay the wait before the first retry
+	retryFailed      int
+	retryFailedDelay time.Duration
 
 	allowRemoteCommands bool
 }
@@ -82,6 +86,7 @@ current directory.`,
 			example{"run tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
 			example{"run tenant.yaml --dry --fail-on-change", "Exit with an error when the tenant differs from the manifest (drift check)"},
 			example{"run tenant.yaml --retries 5 --timeout 10m", "Retry failed requests up to 5 times and give each request 10 minutes"},
+			example{"run tenant.yaml --retry-failed 2", "Apply the sections with failed items again, up to 2 more times"},
 			example{"run tenant.yaml --wait deferred", "Wait until the uploaded microservices are ready, after the last section"},
 		),
 		Args:              cobra.ArbitraryArgs,
@@ -100,6 +105,8 @@ current directory.`,
 	flags := cmd.Flags()
 	opts.retries = flags.Int("retries", DefaultRequestRetries, fmt.Sprintf("How often a failed request is retried (0-%d): downloads and idempotent platform requests on connection errors, 408, 429 and 5xx (overrides requests.retries)", MaxRequestRetries))
 	opts.timeout = flags.Duration("timeout", 0, "Time limit of a single request, e.g. 10m (default: no limit for platform requests, 30m for downloads; overrides requests.timeout)")
+	flags.IntVar(&opts.retryFailed, "retry-failed", 0, fmt.Sprintf("After the run, apply the sections with failed items again, up to this many times (0-%d), for the tenants they failed in. Items which succeeded are not changed again", MaxRetryFailed))
+	flags.DurationVar(&opts.retryFailedDelay, "retry-failed-delay", defaultRetryDelay, "Wait before the first --retry-failed retry, doubled for each further one (at most "+shortDuration(maxRetryDelay)+")")
 	flags.StringArrayVar(&opts.manifests, "manifest", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to apply (default: all). Sections: "+strings.Join(SectionOrder, ", "))
 	flags.BoolVar(&opts.dryRun, "dry", false, "Preview the changes without applying them")
@@ -240,6 +247,13 @@ func runSync(opts *runOptions, args []string) (err error) {
 		onlySections = append(onlySections, section)
 	}
 
+	if opts.retryFailed < 0 || opts.retryFailed > MaxRetryFailed {
+		return fmt.Errorf("--retry-failed must be between 0 and %d, got %d", MaxRetryFailed, opts.retryFailed)
+	}
+	if opts.retryFailedDelay < 0 {
+		return fmt.Errorf("--retry-failed-delay must not be negative, got %s", opts.retryFailedDelay)
+	}
+
 	if opts.concurrency < 1 || opts.concurrency > 20 {
 		return fmt.Errorf("--concurrency must be between 1 and 20, got %d", opts.concurrency)
 	}
@@ -318,10 +332,12 @@ func runSync(opts *runOptions, args []string) (err error) {
 		Targets:      targets,
 		Secrets:      secrets,
 		Requests:     &requests,
+		RetryFailed:  opts.retryFailed,
+		RetryDelay:   opts.retryFailedDelay,
 	}
 
 	startTime := time.Now()
-	applyErr := syncer.Apply(ctx, manifest, onlySections)
+	applyErr := syncer.ApplyWithRetries(ctx, manifest, onlySections)
 	elapsed := time.Since(startTime)
 
 	// The report is written for failed runs too, and a report which cannot

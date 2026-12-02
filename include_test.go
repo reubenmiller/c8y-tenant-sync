@@ -96,7 +96,7 @@ hooks:
 	assert.Equal(t, int64(90), manifest.RetentionRules[0].MaximumAge)
 
 	require.Len(t, manifest.GlobalRoles, 2)
-	assert.Equal(t, []string{"ROLE_ALARM_READ"}, manifest.GlobalRoles[0].Permissions, "the whole group definition is replaced")
+	assert.Equal(t, []string{"ROLE_ALARM_READ"}, manifest.GlobalRoles[0].Permissions.Items, "the whole group definition is replaced")
 	assert.Equal(t, "viewers", manifest.GlobalRoles[1].Name)
 
 	// Entries without an identity are concatenated

@@ -670,7 +670,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 		}
 		return o.Category + "\x00" + o.Key
 	})
-	out.AlarmMapping = mergeAlarmMapping(base.AlarmMapping, over.AlarmMapping)
+	out.AlarmMapping = mergeManagedList(base.AlarmMapping, over.AlarmMapping, func(m AlarmMappingSpec) string { return m.Type })
 	out.Features = mergeByKey(base.Features, over.Features, func(f FeatureSpec) string { return f.Key })
 	out.RetentionRules = mergeByKey(base.RetentionRules, over.RetentionRules, RetentionRuleSpec.Selector)
 	out.Microservices = mergeByKey(base.Microservices, over.Microservices, func(a MicroserviceSpec) string { return a.Name })
@@ -748,7 +748,7 @@ func mergeByKey[T any](base, over []T, key func(T) string) []T {
 
 // mergeDigitalTwin merges the digitalTwin sections: inline definitions with
 // the same key are replaced, source entries are all kept, and managedBy and
-// prune of over win when set
+// mode of over win when set
 func mergeDigitalTwin(base, over *DigitalTwinSpec) *DigitalTwinSpec {
 	if base == nil {
 		return over
@@ -758,13 +758,13 @@ func mergeDigitalTwin(base, over *DigitalTwinSpec) *DigitalTwinSpec {
 	}
 	out := &DigitalTwinSpec{
 		ManagedBy: base.ManagedBy,
-		Prune:     base.Prune,
+		Mode:      base.Mode,
 	}
 	if over.ManagedBy != "" {
 		out.ManagedBy = over.ManagedBy
 	}
-	if over.Prune != nil {
-		out.Prune = over.Prune
+	if over.Mode != "" {
+		out.Mode = over.Mode
 	}
 	out.PropertyDefinitions = mergeByKey(base.PropertyDefinitions, over.PropertyDefinitions, DigitalTwinDefinitionSpec.Key)
 	out.AssetDefinitions = mergeByKey(base.AssetDefinitions, over.AssetDefinitions, DigitalTwinDefinitionSpec.Key)

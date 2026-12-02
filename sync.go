@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ const (
 	ActionSkipped   Action = "skipped"  // nothing to do here, e.g. an optional source without files or a subscription only the owner tenant can change
 	ActionExecuted  Action = "executed" // hook commands
 	ActionPlanned   Action = "planned"  // dry-run
-	ActionDeleted   Action = "deleted"  // only where the manifest opts in (state: absent, digitalTwin.prune)
+	ActionDeleted   Action = "deleted"  // only where the manifest opts in (state: absent, mode: exact)
 	ActionFailed    Action = "failed"
 )
 
@@ -189,6 +190,9 @@ type Syncer struct {
 	extensionCache []jsonmodels.UIPlugin
 	// subscriptionCache caches the subscribed applications by tenant ID
 	subscriptionCache map[string]subscriptions
+	// credentialsApplication is the credentials application named in the
+	// targets section, which mode exact never unsubscribes
+	credentialsApplication string
 	// baseTenantID is the tenant of the credentials running the sync
 	baseTenantID string
 	// featureOverrides caches the per-tenant feature toggle overrides by
@@ -362,6 +366,9 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	// The tenantAdmin credentials mode logs in with the admin credentials of
 	// the tenants section, also when the section itself is not applied
 	s.tenantSpecs = manifest.Tenants
+	if spec := cmp.Or(s.Targets, manifest.Targets); spec != nil && spec.Credentials != nil {
+		s.credentialsApplication = strings.TrimSpace(spec.Credentials.Application)
+	}
 	if sectionEnabled(only, SectionTenants) {
 		if err := s.applyChildTenants(ctx, manifest); err != nil {
 			return err

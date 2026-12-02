@@ -43,11 +43,10 @@ func TestSyncDigitalTwinDryRun(t *testing.T) {
 	syncer, dir := newTestSyncer(t)
 	syncer.DryRun = true
 	writeDefinitionFiles(t, dir)
-	prune := true
 
 	require.NoError(t, syncer.SyncDigitalTwin(context.Background(), &DigitalTwinSpec{
 		ManagedBy: "tenant-sync",
-		Prune:     &prune,
+		Mode:      ListModeExact,
 		PropertyDefinitions: []DigitalTwinDefinitionSpec{
 			{Source: &Source{Path: "properties"}},
 			{Identifier: "serial", Contexts: []string{"asset", "event"}, JSONSchema: map[string]any{"title": "Serial", "type": "string"}},
@@ -66,7 +65,7 @@ func TestSyncDigitalTwinDryRun(t *testing.T) {
 		"PropertyDefinition maxFlow[asset]",
 		"PropertyDefinition serial[asset,event]",
 		"AssetDefinition Pump",
-		"prune",
+		"mode exact",
 	}, items)
 }
 
@@ -185,11 +184,10 @@ func TestSyncDigitalTwinFromURL(t *testing.T) {
 func TestSyncDigitalTwinDownloadFailureSkipsApply(t *testing.T) {
 	f := newFakeC8y(t)
 	syncer := newFakeSyncer(t, f)
-	prune := true
 
 	require.NoError(t, syncer.SyncDigitalTwin(context.Background(), &DigitalTwinSpec{
 		ManagedBy:           "tenant-sync",
-		Prune:               &prune,
+		Mode:                ListModeExact,
 		PropertyDefinitions: []DigitalTwinDefinitionSpec{{Source: &Source{URL: f.server.URL + "/missing.json"}}},
 	}))
 
@@ -202,9 +200,8 @@ func TestSyncDigitalTwinDownloadFailureSkipsApply(t *testing.T) {
 }
 
 func TestDigitalTwinValidate(t *testing.T) {
-	prune := true
 	errs := (&DigitalTwinSpec{
-		Prune: &prune,
+		Mode: ListModeExact,
 		PropertyDefinitions: []DigitalTwinDefinitionSpec{
 			{Identifier: "a"},
 			{Identifier: "a"},
@@ -219,7 +216,7 @@ func TestDigitalTwinValidate(t *testing.T) {
 		},
 	}).validate()
 	assert.Equal(t, []string{
-		"digitalTwin: prune requires managedBy (the tag marking the definitions the manifest owns)",
+		"digitalTwin: mode exact requires managedBy (the tag marking the definitions the manifest owns)",
 		"digitalTwin.propertyDefinitions[1]: duplicate definition a",
 		"digitalTwin.propertyDefinitions[3]: source and inline definition fields (identifier, jsonSchema, ...) are mutually exclusive",
 		"digitalTwin.propertyDefinitions[4].source: cloudsmith sources are not supported (use path, url or github)",
@@ -230,7 +227,6 @@ func TestDigitalTwinValidate(t *testing.T) {
 }
 
 func TestMergeDigitalTwin(t *testing.T) {
-	prune := true
 	base := &DigitalTwinSpec{
 		ManagedBy: "base",
 		PropertyDefinitions: []DigitalTwinDefinitionSpec{
@@ -239,7 +235,7 @@ func TestMergeDigitalTwin(t *testing.T) {
 		},
 	}
 	over := &DigitalTwinSpec{
-		Prune: &prune,
+		Mode: ListModeExact,
 		PropertyDefinitions: []DigitalTwinDefinitionSpec{
 			{Source: &Source{Path: "b"}},
 			{Identifier: "maxFlow", Tags: []string{"new"}},
@@ -248,7 +244,7 @@ func TestMergeDigitalTwin(t *testing.T) {
 	}
 	merged := mergeDigitalTwin(base, over)
 	assert.Equal(t, "base", merged.ManagedBy)
-	assert.True(t, merged.PruneEnabled())
+	assert.True(t, merged.Exact())
 	// Both source entries are kept, maxFlow is replaced in place
 	require.Len(t, merged.PropertyDefinitions, 4)
 	assert.Equal(t, "a", merged.PropertyDefinitions[0].Source.Path)

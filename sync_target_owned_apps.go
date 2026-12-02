@@ -26,7 +26,7 @@ func (s *Syncer) syncTargetOwnedApplications(ctx context.Context, specs []Applic
 				detail = "create a copy owned by the target tenant if missing, upload the source when its version differs, then subscribe"
 			}
 			s.record(SectionApplications, spec.Name, ActionPlanned, detail, nil)
-			if len(spec.Extensions) > 0 {
+			if !spec.Extensions.IsZero() {
 				s.syncOwnedApplicationExtensions(ctx, spec, "", s.targetKey("")+spec.Name)
 			}
 		}
@@ -49,14 +49,14 @@ func (s *Syncer) syncTargetOwnedApplications(ctx context.Context, specs []Applic
 		if spec.Source != nil {
 			selfLink, ok := s.ensureOwnedHostedApplication(ctx, spec, tenantID, key)
 			if !ok {
-				if len(spec.Extensions) > 0 {
+				if !spec.Extensions.IsZero() {
 					s.syncOwnedApplicationExtensions(ctx, spec, tenantID, key)
 				}
 				continue
 			}
 			s.subscribeOwnApplication(ctx, spec, tenantID, selfLink)
 		}
-		if len(spec.Extensions) > 0 {
+		if !spec.Extensions.IsZero() {
 			s.syncOwnedApplicationExtensions(ctx, spec, tenantID, key)
 		}
 	}

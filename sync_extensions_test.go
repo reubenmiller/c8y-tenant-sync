@@ -213,13 +213,13 @@ func TestApplicationExtensionsAreInstalledUpgradedAndRemoved(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	notInstalled := false
-	spec := ApplicationSpec{Name: "devicemanagement", Extensions: []ApplicationExtensionSpec{
+	spec := ApplicationSpec{Name: "devicemanagement", Extensions: AdditiveList([]ApplicationExtensionSpec{
 		{Name: "my-widget-plugin"},                // latest: 1.0.0 -> 1.2.0
 		{Name: "new-plugin", Version: "3.0.0"},    // installed
 		{Name: "pinned-plugin", Version: "1.0.0"}, // already at the pinned version
 		{Name: "old-widget-plugin", Installed: &notInstalled},
 		{Name: "gone-plugin", Installed: &notInstalled},
-	}}
+	}...)}
 	s.syncApplicationExtensions(context.Background(), spec)
 
 	results := resultsByItem(s)
@@ -262,7 +262,7 @@ func TestApplicationExtensionsUnchangedNeedNoUpdate(t *testing.T) {
 
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name:       "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{{Name: "my-widget-plugin", Version: "latest"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin", Version: "latest"}}...),
 	})
 	r := resultFor(t, s, SectionApplications)
 	assert.Equal(t, ActionUnchanged, r.Action, r.Err)
@@ -277,7 +277,7 @@ func TestApplicationExtensionsRequireATenantOwnedApplication(t *testing.T) {
 
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name:       "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{{Name: "my-widget-plugin"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin"}}...),
 	})
 	r := resultFor(t, s, SectionApplications)
 	assert.Equal(t, ActionFailed, r.Action)
@@ -295,10 +295,10 @@ func TestApplicationExtensionsMissingVersionFails(t *testing.T) {
 
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name: "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{
+		Extensions: AdditiveList([]ApplicationExtensionSpec{
 			{Name: "my-widget-plugin", Version: "2.0.0"},
 			{Name: "unknown-plugin"},
-		},
+		}...),
 	})
 	results := resultsByItem(s)
 	assert.ErrorContains(t, results["devicemanagement/my-widget-plugin"].Err, `has no version or tag "2.0.0"`)
@@ -311,10 +311,10 @@ func TestApplicationExtensionsDryRun(t *testing.T) {
 	notInstalled := false
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name: "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{
+		Extensions: AdditiveList([]ApplicationExtensionSpec{
 			{Name: "my-widget-plugin"},
 			{Name: "old-plugin", Installed: &notInstalled},
-		},
+		}...),
 	})
 	results := resultsByItem(s)
 	assert.Equal(t, "install latest", results["devicemanagement/my-widget-plugin"].Detail)
@@ -345,7 +345,7 @@ applications:
 	require.Len(t, manifest.Extensions, 1)
 	assert.Equal(t, "my-widget-plugin", manifest.Extensions[0].Name)
 	require.Len(t, manifest.Applications, 1)
-	exts := manifest.Applications[0].Extensions
+	exts := manifest.Applications[0].Extensions.Items
 	require.Len(t, exts, 3)
 	assert.Equal(t, ApplicationExtensionSpec{Name: "my-widget-plugin"}, exts[0])
 	assert.Equal(t, "latest", exts[0].VersionOrLatest())
@@ -452,7 +452,7 @@ func TestApplicationExtensionWithWrongModulesIsReinstalled(t *testing.T) {
 
 	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
 		Name:       "devicemanagement",
-		Extensions: []ApplicationExtensionSpec{{Name: "my-widget-plugin"}},
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin"}}...),
 	})
 	r := resultFor(t, s, SectionApplications)
 	assert.Equal(t, ActionUpdated, r.Action, r.Err)

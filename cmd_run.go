@@ -469,7 +469,7 @@ func isKnownSection(name string) bool {
 // smartGroups, loginOptions, inventoryRoles, users and
 // globalRoleAssignments sections do
 func dryRunReadsTenant(manifest *Manifest, only []string) bool {
-	return (manifest.AlarmMapping != nil && sectionEnabled(only, SectionAlarmMapping)) ||
+	return (!manifest.AlarmMapping.IsZero() && sectionEnabled(only, SectionAlarmMapping)) ||
 		(len(manifest.SmartGroups) > 0 && sectionEnabled(only, SectionSmartGroups)) ||
 		(manifest.LoginOptions != nil && sectionEnabled(only, SectionLoginOptions)) ||
 		(len(manifest.InventoryRoles) > 0 && sectionEnabled(only, SectionInventoryRoles)) ||

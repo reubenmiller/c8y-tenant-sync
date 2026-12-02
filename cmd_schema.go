@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
+	"strings"
 
 	"github.com/invopop/jsonschema"
 	"github.com/spf13/cobra"
@@ -102,6 +104,28 @@ func (SecretRef) JSONSchemaExtend(schema *jsonschema.Schema) {
 	schema.OneOf = exactlyOneOf("env", "generate")
 }
 
+// schemaTypeName names the schema definition of a type: generic types such
+// as ManagedList[main.AlarmMappingSpec] become ManagedListOfAlarmMappingSpec
+// (the default name holds the package path and brackets)
+func schemaTypeName(t reflect.Type) string {
+	name := t.Name()
+	base, args, generic := strings.Cut(name, "[")
+	if !generic {
+		return name
+	}
+	var parts []string
+	for _, arg := range strings.Split(strings.TrimSuffix(args, "]"), ",") {
+		arg = strings.TrimLeft(strings.TrimSpace(arg), "*[]")
+		if i := strings.LastIndex(arg, "."); i >= 0 {
+			arg = arg[i+1:]
+		}
+		if arg != "" {
+			parts = append(parts, strings.ToUpper(arg[:1])+arg[1:])
+		}
+	}
+	return base + "Of" + strings.Join(parts, "")
+}
+
 // exactlyOneOf returns oneOf alternatives which require exactly one of the
 // properties
 func exactlyOneOf(properties ...string) []*jsonschema.Schema {
@@ -126,6 +150,7 @@ func GenerateSchema() ([]byte, error) {
 	reflector := &jsonschema.Reflector{
 		// Inline the Manifest type at the top level instead of a $ref
 		ExpandedStruct: true,
+		Namer:          schemaTypeName,
 	}
 
 	schema := reflector.Reflect(&Manifest{})

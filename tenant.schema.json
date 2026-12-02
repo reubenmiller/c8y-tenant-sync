@@ -2,39 +2,6 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/reubenmiller/c8y-tenant-sync/main/tenant.schema.json",
   "$defs": {
-    "AlarmMappingSectionSpec": {
-      "oneOf": [
-        {
-          "items": {
-            "$ref": "#/$defs/AlarmMappingSpec"
-          },
-          "type": "array",
-          "description": "The mappings, synced additively (the same as mode additive)"
-        },
-        {
-          "properties": {
-            "mode": {
-              "type": "string",
-              "enum": [
-                "additive",
-                "exact"
-              ],
-              "description": "additive (default) syncs only the listed mappings (state absent deletes one); exact also deletes the mappings of alarm types which are not listed so the list is the complete alarm mapping of the tenant (mappings added in the UI are deleted too)"
-            },
-            "mappings": {
-              "items": {
-                "$ref": "#/$defs/AlarmMappingSpec"
-              },
-              "type": "array",
-              "description": "Mappings by alarm type"
-            }
-          },
-          "additionalProperties": false,
-          "type": "object",
-          "description": "The mappings and how they are synced"
-        }
-      ]
-    },
     "AlarmMappingSpec": {
       "if": {
         "properties": {
@@ -188,11 +155,8 @@
           "description": "Which tenant owns the web application which the source is uploaded to and the extensions are installed into: sync (default) for the tenant running the sync (one copy subscribed to every target tenant) or target for each target tenant (a copy per target tenant created with the credentials of the target)"
         },
         "extensions": {
-          "items": {
-            "$ref": "#/$defs/ApplicationExtensionSpec"
-          },
-          "type": "array",
-          "description": "UI extensions to install into the application (additive: other installed extensions are kept; installed: false removes one). The application must be owned by the tenant running the sync: give it a source to replace a built-in application with a tenant-owned copy"
+          "$ref": "#/$defs/ManagedListOfApplicationExtensionSpec",
+          "description": "UI extensions to install into the application. A list (additive: other installed extensions are kept; installed: false removes one) or {mode: exact, items: [...]}: installed extensions which are not listed are removed. The application must be owned by the tenant running the sync: give it a source to replace a built-in application with a tenant-owned copy"
         }
       },
       "additionalProperties": false,
@@ -317,14 +281,8 @@
           "description": "Custom properties of the tenant (declared keys are set when they differ; other keys are kept)"
         },
         "applications": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "devicemanagement"
-            ]
-          },
-          "type": "array",
-          "description": "Names of applications to subscribe to the tenant (additive; missing subscriptions are also added to existing tenants)"
+          "$ref": "#/$defs/ManagedListOfString",
+          "description": "Names of applications the tenant is subscribed to (missing subscriptions are also added to existing tenants). A list (additive: other subscriptions are kept) or {mode: exact, items: [...]}: the applications which are not listed are unsubscribed (except applications owned by the tenant itself and the credentials application of the targets section)"
         }
       },
       "additionalProperties": false,
@@ -699,14 +657,18 @@
       "properties": {
         "managedBy": {
           "type": "string",
-          "description": "Tag added to every definition written by the sync; required by prune to find the definitions the manifest owns",
+          "description": "Tag added to every definition written by the sync; required by mode exact to find the definitions the manifest owns",
           "examples": [
             "tenant-sync"
           ]
         },
-        "prune": {
-          "type": "boolean",
-          "description": "Delete definitions tagged managedBy which are no longer declared (requires managedBy; default false)"
+        "mode": {
+          "type": "string",
+          "enum": [
+            "additive",
+            "exact"
+          ],
+          "description": "additive (default) creates and updates the listed definitions; exact also deletes the definitions tagged managedBy which are not listed (requires managedBy; definitions without the tag are never deleted)"
         },
         "propertyDefinitions": {
           "items": {
@@ -959,14 +921,8 @@
           "description": "Description of the global role"
         },
         "permissions": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "ROLE_INVENTORY_READ"
-            ]
-          },
-          "type": "array",
-          "description": "Permission names (ROLE_*) assigned to the global role (additive; permissions not listed are never removed)"
+          "$ref": "#/$defs/ManagedListOfString",
+          "description": "Permission names (ROLE_*) assigned to the global role. A list (additive: permissions not listed are kept) or {mode: exact, items: [...]}: permissions not listed are removed (not allowed for built-in global roles; refused for a global role of the user running the sync when it would remove a permission)"
         }
       },
       "additionalProperties": false,
@@ -1261,6 +1217,138 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "ManagedListOfAlarmMappingSpec": {
+      "oneOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/AlarmMappingSpec"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/AlarmMappingSpec"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
+    },
+    "ManagedListOfApplicationExtensionSpec": {
+      "oneOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/ApplicationExtensionSpec"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/ApplicationExtensionSpec"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
+    },
+    "ManagedListOfInventoryAssignmentSpec": {
+      "oneOf": [
+        {
+          "items": {
+            "$ref": "#/$defs/InventoryAssignmentSpec"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "$ref": "#/$defs/InventoryAssignmentSpec"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
+    },
+    "ManagedListOfString": {
+      "oneOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "The list, synced additively (the same as mode additive)"
+        },
+        {
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "additive",
+                "exact"
+              ],
+              "description": "additive (default) adds and updates the listed items and keeps the items which are not listed; exact makes the list the complete set: items which are not listed are removed (an empty list removes all of them)"
+            },
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "description": "The items"
+            }
+          },
+          "additionalProperties": false,
+          "type": "object",
+          "description": "The list and how it is synced: mode exact makes it the complete set"
+        }
+      ]
     },
     "MicroserviceSpec": {
       "properties": {
@@ -2638,29 +2726,12 @@
           "description": "Send a password reset email when creating the user (requires email; alternative to password)"
         },
         "globalRoles": {
-          "items": {
-            "type": "string",
-            "examples": [
-              "operators"
-            ]
-          },
-          "type": "array",
-          "description": "Global role names the user is assigned to (additive; global roles not listed are never removed)"
+          "$ref": "#/$defs/ManagedListOfString",
+          "description": "Global role names the user is assigned to. A list (additive: global roles not listed are kept) or {mode: exact, items: [...]}: the user is removed from the global roles which are not listed (not allowed for the user running the sync)"
         },
         "inventoryRoles": {
-          "items": {
-            "$ref": "#/$defs/InventoryAssignmentSpec"
-          },
-          "type": "array",
-          "description": "Inventory roles the user gets on device groups (additive by default: roles and assignments not listed are kept; see inventoryRolesMode)"
-        },
-        "inventoryRolesMode": {
-          "type": "string",
-          "enum": [
-            "additive",
-            "exact"
-          ],
-          "description": "additive (default) only adds the inventory roles listed in inventoryRoles; exact makes them the user's full inventory access: on each listed group the roles are set to exactly the listed roles and the assignments on groups which are not listed are deleted (an empty or missing inventoryRoles removes all inventory access). Not allowed for the user running the sync"
+          "$ref": "#/$defs/ManagedListOfInventoryAssignmentSpec",
+          "description": "Inventory roles the user gets on device groups. A list (additive: roles and assignments not listed are kept) or {mode: exact, items: [...]}: the listed roles are the user's full inventory access: on each listed group the roles are set to exactly the listed roles and the assignments on groups which are not listed are deleted (not allowed for the user running the sync)"
         }
       },
       "additionalProperties": false,
@@ -2694,8 +2765,8 @@
       "description": "Tenant options to set (created if missing and updated when the value differs)"
     },
     "alarmMapping": {
-      "$ref": "#/$defs/AlarmMappingSectionSpec",
-      "description": "Alarm mapping (the Alarm mapping page of the Administration application): the new severity and description of the alarms of a type; stored as the tenant options of the alarm.type.mapping category; a list of mappings (additive: alarm types which are not listed keep their mapping and only mappings with state absent are deleted) or an object with mode (additive or exact) and mappings"
+      "$ref": "#/$defs/ManagedListOfAlarmMappingSpec",
+      "description": "Alarm mapping (the Alarm mapping page of the Administration application): the new severity and description of the alarms of a type; stored as the tenant options of the alarm.type.mapping category. A list of mappings (additive: alarm types which are not listed keep their mapping and only mappings with state absent are deleted) or {mode: exact, items: [...]}: the mappings of alarm types which are not listed are deleted too (mappings added in the UI as well)"
     },
     "features": {
       "items": {
@@ -2769,7 +2840,7 @@
         "$ref": "#/$defs/GlobalRoleSpec"
       },
       "type": "array",
-      "description": "Global roles (user groups in the API) to create/update with permissions assigned (additive: existing permissions are never removed) or delete with state absent"
+      "description": "Global roles (user groups in the API) to create/update with permissions assigned (permissions is a list (additive: permissions not listed are kept) or {mode: exact, items: [...]} to remove the others) or delete with state absent"
     },
     "inventoryRoles": {
       "items": {
@@ -2783,7 +2854,7 @@
         "$ref": "#/$defs/UserSpec"
       },
       "type": "array",
-      "description": "Users to create/update (or delete with state absent) and give global roles and inventory roles (additive by default: existing roles are never removed unless a user sets inventoryRolesMode exact)"
+      "description": "Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list"
     },
     "globalRoleAssignments": {
       "items": {

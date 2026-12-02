@@ -87,7 +87,7 @@ func TestChildTenantsDryRun(t *testing.T) {
 	s.DryRun = true
 
 	require.NoError(t, s.SyncTenants(context.Background(), []ChildTenantSpec{
-		{Domain: customerDomain, Company: "Customer A", AdminPass: "x", Applications: []string{"cockpit"}},
+		{Domain: customerDomain, Company: "Customer A", AdminPass: "x", Applications: AdditiveList([]string{"cockpit"}...)},
 	}))
 	r := resultFor(t, s, SectionTenants)
 	assert.Equal(t, ActionPlanned, r.Action)
@@ -110,7 +110,7 @@ func TestChildTenantCreate(t *testing.T) {
 		ContactName:      "Jane Doe",
 		ContactPhone:     "+49 123",
 		CustomProperties: map[string]any{"externalReference": "CRM-1234"},
-		Applications:     []string{"smartrule", "web-app"},
+		Applications:     AdditiveList([]string{"smartrule", "web-app"}...),
 	}}))
 
 	r := resultFor(t, s, SectionTenants)
@@ -302,7 +302,7 @@ func TestChildTenantExistingSubscribesMissingApplications(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncTenants(context.Background(), []ChildTenantSpec{{
-		Domain: customerDomain, Applications: []string{"smartrule", "web-app"},
+		Domain: customerDomain, Applications: AdditiveList([]string{"smartrule", "web-app"}...),
 	}}))
 	r := resultFor(t, s, SectionTenants)
 	assert.Equal(t, ActionUpdated, r.Action)

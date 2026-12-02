@@ -88,13 +88,13 @@ func TestExportUsers(t *testing.T) {
 			Email:       "berlin-ops@example.com",
 			FirstName:   "Berlin",
 			LastName:    "Ops",
-			GlobalRoles: []string{"business", "operators"},
-			InventoryRoles: []InventoryAssignmentSpec{
+			GlobalRoles: AdditiveList([]string{"business", "operators"}...),
+			InventoryRoles: AdditiveList([]InventoryAssignmentSpec{
 				{Group: "Berlin", Roles: []string{"Reader"}},
 				// The name is not unique: the path is written, and both
 				// assignments on the group are merged
 				{Group: "Europe/Plant A", Roles: []string{"Reader", "Site operator"}},
-			},
+			}...),
 		},
 		{Username: "jdoe", IfMissing: UserIfMissingSkip, Enabled: boolPtr(false)},
 	}, manifest.Users, "service users, the phone, devices and unknown roles are not exported")

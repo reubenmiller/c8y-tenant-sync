@@ -45,7 +45,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 📜 **Trusted certificates**: upload device CA certificates (PEM/DER) into the trust store (matched by fingerprint, with name/status/auto-registration updated when they differ), plus certificate revocation lists from CSV files, and enabling or disabling the tenant's Cumulocity CA
 - 🗂️ **Device groups**: create the same tree of device groups (regions, sites, production lines, customers) in every tenant, with descriptions and custom fragments
 - 🔍 **Smart groups**: create smart groups whose devices are selected by an inventory query, with their device list table, visibility and custom fragments
-- 👥 **Users & global roles**: create global roles with permissions, create users and give them global roles, additively and idempotently; skip SSO users until their first login and delete offboarded users; add or remove global roles on every user matching a rule (for example "every admin is also an auditor") without naming them
+- 👥 **Users & global roles**: create global roles with permissions, create users and give them global roles, additively or as the exact set; skip SSO users until their first login and delete offboarded users; add or remove global roles on every user matching a rule (for example "every admin is also an auditor") without naming them
 - 🚪 **Login options**: choose the preferred login mode (OAI-Secure, basic or single sign-on) and configure basic restrictions, OAI-Secure sessions and SSO generated from a provider's OpenID Connect discovery URL, with safeguards against locking anyone out
 - 🏭 **Inventory roles**: define inventory roles (permissions on alarms, operations, measurements, ...) and give users these roles on specific device groups, for least-privilege access per site; opt in per user to make the listed roles their exact inventory access
 - 📡 **SmartREST 2.0 templates**: sync template collections from JSON files exported by the platform, matched by external identity, updated only when the templates differ (order-insensitive)
@@ -398,7 +398,7 @@ Each user is exported with:
 - `globalRoles`: the names of the user's global roles, sorted.
 - `inventoryRoles`: the user's inventory roles by device group, sorted by group and role name. Several assignments on one group are merged into one entry. A group is written by its name when the name is unique, otherwise as the shortest `Parent/Child` path which is unique.
 
-`inventoryRolesMode` is left out, so the export uses the default additive mode, and `state` is not written. Applying the export to the same tenant changes nothing.
+The role lists are written as plain lists, so the export uses the default additive mode (see [Additive and exact lists](#additive-and-exact-lists)), and `state` is not written. Applying the export to the same tenant changes nothing.
 
 Not exported:
 
@@ -876,6 +876,39 @@ configuration:
 - `url` and `content` are mutually exclusive. With neither, the configuration item is created without a url.
 - An existing configuration item is not changed when its content changes, since the uploaded file is not compared. Set `force: true` on the entry to replace the item and re-upload its file on every run, so changes are applied (like `--force`, but only for this entry). This also works for entries with a source. A forced entry is reported as `updated` on every run.
 
+### Additive and exact lists
+
+By default a sync only adds: what is in the tenant but not in the manifest is kept, so built-in objects can be extended and changes made by hand survive a run. Where a list can also remove what it doesn't name, it takes one of two forms:
+
+```yaml
+# A plain list: additive. Listed items are added or updated, others are kept
+permissions: [ROLE_INVENTORY_READ, ROLE_ALARM_READ]
+
+# An object with mode and items: the list is the complete set
+permissions:
+  mode: exact          # additive (default) | exact
+  items: [ROLE_INVENTORY_READ, ROLE_ALARM_READ]
+```
+
+With `mode: exact`, removing an item from the manifest removes it from the tenant on the next run, and an empty (or missing) `items` removes everything. A plain list is the short form of `mode: additive`. The same two modes are used by:
+
+| List | `mode: exact` removes | Never removed |
+|------|-----------------------|---------------|
+| `alarmMapping` | the mappings of alarm types which are not listed | |
+| `globalRoles[].permissions` | the permissions of the global role which are not listed | not allowed for built-in global roles; refused for a global role of the user running the sync when it would remove a permission |
+| `users[].globalRoles` | the user from the global roles which are not listed | refused for the user running the sync |
+| `users[].inventoryRoles` | the user's inventory roles and assignments which are not listed | refused for the user running the sync |
+| `applications[].extensions` | the installed extensions which are not listed | kept when a listed extension can't be resolved |
+| `tenants[].applications` | the subscriptions of the tenant which are not listed | applications owned by the tenant itself, and the credentials application of the [targets](#target-tenants) section |
+
+`digitalTwin` has the same `mode` field on the section itself, limited to the definitions tagged `managedBy` (see [Digital Twin Manager definitions](#digital-twin-manager-definitions)).
+
+- **Errors name the form**: an item is `globalRoles[0].permissions[1]` in a plain list and `globalRoles[0].permissions.items[1]` in the object.
+- **`validate` warns** about an exact list without items, since it removes everything (all permissions of a role, all global roles or inventory roles of a user).
+- **Dry run**: `--dry` lists what would be removed, marked `not listed, mode exact`. Without an active session it says that unlisted items are removed.
+- **Includes**: the items of all files are merged by key (the later file wins), and `mode` comes from the last file which sets one. A plain list sets no mode, so it adds items to a base file with `mode: exact` without switching exact mode off.
+- **Exports** write plain lists (additive), so applying an export to the same tenant changes nothing.
+
 ### Tenant option lookups
 
 Tenant option values can be resolved by reference instead of hardcoding them, using `valueFrom` with exactly one reference:
@@ -929,12 +962,12 @@ alarmMapping:
     - type: c8y_LegacyAlarm
       state: absent        # alarms of this type keep their own severity and text again
   ```
-- **Exact**: to make the manifest the complete alarm mapping, write the section as an object with `mode: exact` and the list under `mappings`. The mappings of alarm types which are not listed are deleted too, including mappings added in the UI (Cumulocity can't tell which options a manifest created). `mode: exact` without `mappings` deletes the whole alarm mapping. A plain list is the short form of `mode: additive`.
+- **Exact**: to make the manifest the complete alarm mapping, write the section as an object with `mode: exact` and the list under `items` (see [Additive and exact lists](#additive-and-exact-lists)). The mappings of alarm types which are not listed are deleted too, including mappings added in the UI (Cumulocity can't tell which options a manifest created). `mode: exact` without `items` deletes the whole alarm mapping. A plain list is the short form of `mode: additive`.
 
   ```yaml
   alarmMapping:
     mode: exact            # additive (default) | exact
-    mappings:
+    items:
       - type: c8y_NoisyAlarm
         severity: NONE
   ```
@@ -1177,7 +1210,7 @@ applications:
 
 - This is the manifest version of opening the application in the Administration application and selecting the extension under **Plugins > Install plugin**. Both write the extension into the application's `config.remotes` as `"<contextPath>@<version>": [<modules>]`. The modules are the `exports` of the `cumulocity.json` of that version. The application loads the extension the next time it is opened.
 - An entry references the extension by its name or its context path, ignoring case.
-- Installing is additive: extensions installed through the Administration application which are not listed are kept. `installed: false` removes one.
+- Installing is additive: extensions installed through the Administration application which are not listed are kept. `installed: false` removes one. To make the list the complete set, use `{mode: exact, items: [...]}` (see [Additive and exact lists](#additive-and-exact-lists)): installed extensions which are not listed are removed, shown as `devicemanagement/<context path>` with `removed version 1.0.0 (not listed, mode exact)`. When a listed extension can't be resolved, nothing unlisted is removed, since it could be that extension.
 - Names are easy to get wrong, so they are checked twice:
   - `validate` warns about an entry which is not uploaded by the `extensions` section, and suggests the closest declared names. It is only a warning, since the extension may already be on the tenant (for example a shared one). With `--check-sources` the context paths and names in the archives count too.
 
@@ -1311,7 +1344,7 @@ smartGroups:
 
 ### Users and global roles
 
-The manifest names roles as the Cumulocity UI does. The `globalRoles` section creates *global roles* (user groups in the Cumulocity API), which apply to the whole tenant, and assigns permissions to them; the `users` section creates users (or deletes users marked `state: absent`, see below) and gives them global roles with `users[].globalRoles`. Both are idempotent and **additive**: permissions and global roles already present in the tenant but absent from the manifest are never removed, so built-in global roles (`admins`, `business`, ...) can be extended and manually managed assignments survive a sync.
+The manifest names roles as the Cumulocity UI does. The `globalRoles` section creates *global roles* (user groups in the Cumulocity API), which apply to the whole tenant, and assigns permissions to them; the `users` section creates users (or deletes users marked `state: absent`, see below) and gives them global roles with `users[].globalRoles`. Both are idempotent and **additive by default**: permissions and global roles already present in the tenant but absent from the manifest are kept, so built-in global roles (`admins`, `business`, ...) can be extended and manually managed assignments survive a sync. To manage a list completely, give it `mode: exact`, see [Exact permissions and global roles](#exact-permissions-and-global-roles).
 
 ```yaml
 globalRoles:
@@ -1348,6 +1381,36 @@ For existing users only the fields set in the manifest are compared and updated 
 
 - **`password` is only used when creating the user** and never updated afterwards, so re-running the sync doesn't reset credentials. Use `${VAR}` expansion to keep secrets out of the manifest, or prefer `sendPasswordResetEmail: true` to avoid handling passwords entirely.
 - **`enabled` defaults to true** and is always managed: a user disabled in the UI is re-enabled on the next sync unless the manifest says `enabled: false`.
+
+#### Exact permissions and global roles
+
+A global role created by the manifest is usually owned by it: removing a permission from the manifest should remove it from the role. Write `permissions` as an object with `mode: exact` (see [Additive and exact lists](#additive-and-exact-lists)):
+
+```yaml
+globalRoles:
+  - name: operators
+    permissions:
+      mode: exact                  # additive (default) | exact
+      items: [ROLE_INVENTORY_READ, ROLE_ALARM_READ]
+  - name: admins                   # built-in global roles can only be extended
+    permissions: [ROLE_SMARTGROUP_ADMIN]
+
+users:
+  - email: jdoe@example.com
+    globalRoles:
+      mode: exact                  # jdoe is removed from every other global role
+      items: [operators]
+```
+
+- `globalRoles[].permissions` with `mode: exact` removes the permissions of the role which are not listed. Built-in global roles (`admins`, `business`, ...) can't use it: validation fails, so a typo can't strip a built-in role.
+- If the user running the sync belongs to the global role, a run which would remove a permission from it fails with `refusing to remove permissions from a global role of the user running the sync`, and nothing is changed on that role. A run which only adds permissions is allowed.
+- `users[].globalRoles` with `mode: exact` removes the user from the global roles which are not listed. Like exact inventory roles, it is refused for the user running the sync.
+- A dry run and a real run list what is removed:
+
+  ```
+  ↻ [globalRoles] operators (updated): removed permissions (not listed, mode exact): ROLE_EVENT_READ
+  ↻ [users] jdoe@example.com (updated): removed global roles (not listed, mode exact): readers
+  ```
 
 #### Missing and removed users
 
@@ -1457,6 +1520,7 @@ Safeguards:
 - Device users (`device_*`) and microservice service users are never selected, and neither are users with `state: absent` in the `users` section.
 - Roles are never removed from the user running the sync. Before a rule removes roles, that user is looked up, and the rule fails when it cannot be.
 - A rule never removes a role which the user's own `users` entry lists in `globalRoles`: the `users` section would add it back on every run. The report says `kept ... listing it in users[].globalRoles`.
+- Likewise, a rule never adds a role which the user's own `users` entry leaves out of a `globalRoles` list with `mode: exact`: the `users` section would remove it again on every run. The report says `not added ... whose users[].globalRoles have mode exact without it`.
 - A rule which would leave no enabled user with `admins` fails.
 - With `maxUsers`, a rule which would change more users fails. Use it with `remove`, to catch a selector which is wider than intended.
 
@@ -1473,7 +1537,7 @@ Users created by SSO are matched like any other user. If the SSO access mapping 
 
 To start from the users of an existing tenant, `export --only users` writes them with `ifMissing: skip` and their global and inventory roles, see [Exporting users](#exporting-users).
 
-A dry run (`--dry`) reads the users of the tenant and reports what a real run would change, without writing anything: `create user` for a missing user, the profile fields to update, the global roles to assign, and the inventory roles to add (and, with `inventoryRolesMode: exact`, to remove) per device group. A user who is already in the desired state is `unchanged`. A missing user with `ifMissing: skip` is `skipped`, a missing user with `ifMissing: fail` fails, and a user with `state: absent` shows `delete` (or `unchanged` when it does not exist).
+A dry run (`--dry`) reads the users of the tenant and reports what a real run would change, without writing anything: `create user` for a missing user, the profile fields to update, the global roles to assign (and, with `globalRoles` mode exact, to remove), and the inventory roles to add (and, with `inventoryRoles` mode exact, to remove) per device group. A user who is already in the desired state is `unchanged`. A missing user with `ifMissing: skip` is `skipped`, a missing user with `ifMissing: fail` fails, and a user with `state: absent` shows `delete` (or `unchanged` when it does not exist).
 
 ### Inventory roles and device group access
 
@@ -1542,25 +1606,26 @@ The `inventoryRoles` section is applied after `globalRoles` and before `users`, 
 
 #### Exact inventory roles
 
-With `inventoryRolesMode: exact`, the listed assignments become the user's full inventory access:
+With `inventoryRoles` as an object with `mode: exact` (see [Additive and exact lists](#additive-and-exact-lists)), the listed assignments become the user's full inventory access:
 
 ```yaml
 users:
   - email: berlin-ops@example.com
-    inventoryRolesMode: exact        # additive (default) or exact
     inventoryRoles:
-      - group: Europe/Plant Berlin
-        roles: [Site operator]
-      - group: Europe/Plant Paris
-        roles: [Restart only]
+      mode: exact                    # additive (default) or exact
+      items:
+        - group: Europe/Plant Berlin
+          roles: [Site operator]
+        - group: Europe/Plant Paris
+          roles: [Restart only]
 ```
 
 - On each listed group, the user's roles are set to exactly the listed roles: missing roles are added and other roles are removed. If the user has several assignments on one group, they are merged into one.
 - The user's assignments on groups which are not listed are deleted.
-- `inventoryRolesMode: exact` without `inventoryRoles` (or with an empty list) removes all of the user's inventory access. This is allowed, but `validate` prints a warning so it is not done by accident.
+- `mode: exact` without `items` (or with an empty list) removes all of the user's inventory access. This is allowed, but `validate` prints a warning so it is not done by accident.
 - If a listed group cannot be found, the user fails and no assignment on an unlisted group is deleted, since it could be the missing group.
-- The user running the sync cannot use `exact`, so a run cannot revoke its own access. Such a user fails with "refusing to use inventoryRolesMode exact for the user running the sync".
-- Only users with `exact` are affected; all other users stay additive. Global roles are always additive.
+- The user running the sync cannot use `exact`, so a run cannot revoke its own access. Such a user fails with "refusing to use mode exact for the global roles or inventory roles of the user running the sync".
+- Only users with `exact` are affected; all other users stay additive. A user's global roles have their own mode, see [Exact permissions and global roles](#exact-permissions-and-global-roles).
 
 A dry run lists every role which would be removed, per group:
 
@@ -1582,10 +1647,10 @@ A dry run (`--dry`) reads the inventory roles, device groups and assignments of 
 ```
 
 - A role to update lists the permissions it gains (`+`) and loses (`-`), and the old and new description. A role to rename shows its old and new name, and a role to delete shows `delete after the users section`. The dry run does not check whether the role would still be assigned then.
-- Users of the same dry run already refer to a renamed role by its new name, and no longer by its old name or the name of a deleted role. A user with `inventoryRolesMode: exact` lists a role to delete as a role they lose, since the users section revokes it before the delete.
+- Users of the same dry run already refer to a renamed role by its new name, and no longer by its old name or the name of a deleted role. A user whose `inventoryRoles` have mode exact lists a role to delete as a role they lose, since the users section revokes it before the delete.
 - A role or device group which the same dry run would create (declared in `inventoryRoles` or `deviceGroups` but not in the tenant yet) is marked `(new role)` or `(new group)` instead of failing with "not found".
 - A user who does not exist yet shows the inventory roles they would get when created.
-- A user with `inventoryRolesMode: exact` also lists the roles they would lose (`-`), see [Exact inventory roles](#exact-inventory-roles).
+- A user whose `inventoryRoles` have mode exact also lists the roles they would lose (`-`), see [Exact inventory roles](#exact-inventory-roles).
 
 A real run reports the same details. Without an active session, and for tenants other than the current one in a dry run with `targets`, the dry run lists the desired roles and assignments without comparing them.
 
@@ -1730,7 +1795,7 @@ The `digitalTwin` section creates and updates [Digital Twin Manager](https://cum
 ```yaml
 digitalTwin:
   managedBy: tenant-sync # optional: tag added to every definition the sync writes
-  prune: false           # true deletes definitions tagged managedBy which are no longer declared
+  mode: additive         # exact deletes definitions tagged managedBy which are no longer declared
 
   propertyDefinitions:
     # Definition files: directories are scanned for *.json, *.yaml and *.yml
@@ -1784,9 +1849,9 @@ How the sync behaves:
 - **Removed schema fields**: when a field is removed from a declared `jsonSchema` (for example `minimum`), it is also removed from the definition. Other top-level fields the manifest does not set (such as `tags` or `composition`) are left as they are. Asset definitions only accept `title` and `description` in their `jsonSchema`; the server builds the rest from the composition.
 - **Read-only definitions**: a definition shared from the enterprise tenant or the definition library which differs from the manifest fails without a write.
 - **URLs**: a `url` source is downloaded on each run, so it always applies the current content of that URL. Pin it to a tag or commit (instead of a branch) to control when definitions change.
-- **Pruning**: with `prune: true`, definitions tagged `managedBy` which no manifest entry declares are deleted (asset definitions first). Without `prune`, definitions are never deleted. When a source fails to load or download, the whole section is skipped, so a missing file never deletes definitions.
+- **Exact mode**: with `mode: exact`, definitions tagged `managedBy` which no manifest entry declares are deleted (asset definitions first). It requires `managedBy`, so definitions created outside the manifest (without the tag) are never deleted. In the default `additive` mode, definitions are never deleted. When a source fails to load or download, the whole section is skipped, so a missing file never deletes definitions.
 
-With includes, inline definitions with the same key replace earlier ones, source entries are all kept, and `managedBy` and `prune` of a later file win when set.
+With includes, inline definitions with the same key replace earlier ones, source entries are all kept, and `managedBy` and `mode` of a later file win when set.
 
 ### Smart functions (Data Preparation rules)
 
@@ -1940,7 +2005,7 @@ tenants:
     contactPhone: "+49 123 456"
     customProperties:
       externalReference: CRM-1234
-    applications: [devicemanagement, cockpit]   # subscribed when missing
+    applications: [devicemanagement, cockpit]   # subscribed when missing; {mode: exact, items: [...]} also unsubscribes the others
 
 # Configure the new tenant in the same run
 targets:
@@ -1977,7 +2042,7 @@ c8y tenant-sync run -f customer-a.yaml
 - **Tenant ID (optional).** Without `id`, the platform generates the tenant ID. Set `id` to choose it yourself, e.g. to match a customer number, or to reference the tenant by a known ID in `targets.tenants` or scripts. It is only used when creating the tenant, since a tenant ID can never be changed: if the tenant with the domain exists with another ID, or the ID is already used by a tenant with another domain, the entry fails instead of changing anything. The platform enforces its own rules for tenant IDs; the manifest only rejects IDs with spaces, dots, colons or slashes (a value with a dot would be read as a domain in `targets.tenants`).
 - **Updated when different.** For an existing tenant only `company`, `contactName`, `contactPhone` and `customProperties` are updated, and only when they differ. Custom properties are merged: keys not in the manifest are kept. The domain and the admin credentials of an existing tenant are never changed (a password generated for an existing tenant is reported as `not applied`).
 - **Never deleted.** Tenants not in the manifest are left alone, and tenants are never deleted or suspended.
-- **Subscriptions.** `applications` are subscribed to the tenant when missing (also for existing tenants); other subscriptions are kept. Use the [`microservices` and `applications`](#subscriptions) sections with `targets` to unsubscribe applications.
+- **Subscriptions.** `applications` are subscribed to the tenant when missing (also for existing tenants); other subscriptions are kept. With `{mode: exact, items: [...]}` (see [Additive and exact lists](#additive-and-exact-lists)) the tenant is also unsubscribed from the applications which are not listed, including the default subscriptions a new tenant gets from the platform. Applications owned by the tenant itself and the credentials application of the `targets` section are never unsubscribed, and an application whose subscription only its owner tenant can change is kept with a note. The [`microservices` and `applications`](#subscriptions) sections with `targets` can also unsubscribe single applications.
 - **Runs once, before the targets.** The section runs once per run with the credentials of the current tenant (not per target), before the targets are resolved. A tenant created in the run can therefore be selected by `targets` (by domain, `allChildren` or `selector`) and configured by every other section. Global hooks run per target and so after this section; `hooks.sections.tenants` runs around it.
 - **Configure tenants with their admin credentials.** With `targets.credentials.mode: tenantAdmin`, the other sections log in to each tenant as its admin, using the password from the `tenants` entry. To also configure tenants which are not in the `tenants` section (or whose admin password is not known) in the same run, use `mode: auto`: they get a temporary service user instead. The first run creates the tenant and configures it; later runs find the generated password in the secrets file and use it again. Keep the secrets file between runs: in CI, commit it encrypted with [sops](docs/sops.md) (remove `*.secrets.yaml` from `.gitignore` and add a `.sops.yaml` creation rule for `\.secrets\.yaml$`), and commit it back after a run which generated a value.
 
@@ -2242,7 +2307,7 @@ git push origin v0.1.0
 
 ## Future Enhancements
 
-- Prune mode: remove items present in the tenant but absent from the manifest (including group roles and user memberships)
+- Section-wide exact mode: delete whole objects (users, global roles, device groups) which the manifest doesn't list
 - Checksums/signatures for artifact integrity
 - Additional sources (S3, OCI registries, GitLab releases)
 - Watch mode for continuous reconciliation

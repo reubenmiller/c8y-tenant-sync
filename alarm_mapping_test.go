@@ -53,7 +53,7 @@ alarmMapping:
 		{Type: "bar", Severity: "MAJOR"},
 		{Type: "lower", Severity: "MINOR"},
 		{Type: "mixed", Severity: "CRITICAL"},
-	}, manifest.AlarmMapping.Mappings, "severities are case-insensitive and stored in upper case")
+	}, manifest.AlarmMapping.Items, "severities are case-insensitive and stored in upper case")
 }
 
 func TestLoadManifestAlarmMappingRejectsUnknownSeverity(t *testing.T) {
@@ -70,7 +70,7 @@ func TestLoadManifestAlarmMappingRejectsUnknownFields(t *testing.T) {
 
 func TestValidateAlarmMapping(t *testing.T) {
 	m := &Manifest{
-		AlarmMapping: &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+		AlarmMapping: ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 			{Type: "ok", Severity: "CRITICAL", Description: "text"},
 			{Type: "bad", Severity: "SEVERE"},
 			{Type: "missing", Description: "no severity"},
@@ -103,7 +103,7 @@ func TestSyncAlarmMappingWritesOnlyChanges(t *testing.T) {
 	})
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 		{Type: "same", Severity: "MINOR", Description: "unchanged"},
 		{Type: "noPipe", Severity: "MAJOR"},
 		{Type: "severity", Severity: "CRITICAL", Description: "keep"},
@@ -135,7 +135,7 @@ func TestSyncAlarmMappingUnchanged(t *testing.T) {
 	f := fakeAlarmMapping(t, map[string]string{"foo": "MINOR|x"})
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{{Type: "foo", Severity: "MINOR", Description: "x"}}}))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{{Type: "foo", Severity: "MINOR", Description: "x"}}}))
 	assert.Empty(t, f.Requests(http.MethodPut, "/tenant/options"), "nothing is written when nothing changed")
 	require.Len(t, syncer.Results, 1)
 	assert.Equal(t, ActionUnchanged, syncer.Results[0].Action)
@@ -146,7 +146,7 @@ func TestSyncAlarmMappingWriteFails(t *testing.T) {
 	f.JSON("PUT /tenant/options/alarm.type.mapping", http.StatusForbidden, map[string]any{"error": "security/Forbidden", "message": "denied"})
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 		{Type: "new", Severity: "MAJOR", Description: "y"},
 		{Type: "same", Severity: "MINOR", Description: "x"},
 	}}))
@@ -162,7 +162,7 @@ func TestSyncAlarmMappingReadFails(t *testing.T) {
 	f.JSON("GET /tenant/options/alarm.type.mapping", http.StatusForbidden, map[string]any{"error": "security/Forbidden", "message": "denied"})
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{{Type: "foo", Severity: "MINOR", Description: "x"}}}))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{{Type: "foo", Severity: "MINOR", Description: "x"}}}))
 	require.Len(t, syncer.Results, 1)
 	assert.Equal(t, ActionFailed, syncer.Results[0].Action)
 	assert.Equal(t, AlarmMappingCategory, syncer.Results[0].Item)
@@ -172,7 +172,7 @@ func TestSyncAlarmMappingReadFails(t *testing.T) {
 func TestSyncAlarmMappingDryRun(t *testing.T) {
 	t.Run("without a session", func(t *testing.T) {
 		syncer := &Syncer{DryRun: true}
-		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 			{Type: "a", Severity: "MINOR", Description: "x"},
 			{Type: "b", Severity: "NONE"},
 		}}))
@@ -185,7 +185,7 @@ func TestSyncAlarmMappingDryRun(t *testing.T) {
 	t.Run("compared with the tenant", func(t *testing.T) {
 		f := fakeAlarmMapping(t, map[string]string{"a": "MINOR|x", "b": "MAJOR|"})
 		syncer := &Syncer{DryRun: true, DryRunReader: f.Client()}
-		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 			{Type: "a", Severity: "MINOR", Description: "x"},
 			{Type: "b", Severity: "NONE"},
 			{Type: "c", Severity: "WARNING"},
@@ -219,7 +219,7 @@ alarmMapping:
 		{Type: "a", Severity: "MINOR", Description: "base"},
 		{Type: "b", Severity: "NONE"},
 		{Type: "c", Severity: "WARNING"},
-	}, manifest.AlarmMapping.Mappings)
+	}, manifest.AlarmMapping.Items)
 }
 
 func TestAlarmMappingSchema(t *testing.T) {
@@ -235,7 +235,7 @@ func TestAlarmMappingSchema(t *testing.T) {
 }
 
 func TestValidateAlarmMappingState(t *testing.T) {
-	m := &Manifest{AlarmMapping: &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+	m := &Manifest{AlarmMapping: ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 		{Type: "gone", State: "absent"},
 		{Type: "kept", Severity: "MINOR", State: "present"},
 		{Type: "kept fields", Severity: "MINOR", Description: "x", State: "absent"},
@@ -256,7 +256,7 @@ func TestSyncAlarmMappingStateAbsent(t *testing.T) {
 	f.JSON("DELETE /tenant/options/alarm.type.mapping/gone", http.StatusNoContent, nil)
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 		{Type: "gone", Severity: "CRITICAL", Description: "ignored", State: "absent"},
 		{Type: "missing", State: "absent"},
 		{Type: "kept", Severity: "MINOR", Description: "x"},
@@ -279,7 +279,7 @@ func TestSyncAlarmMappingStateAbsentDeleteFails(t *testing.T) {
 	f.JSON("DELETE /tenant/options/alarm.type.mapping/gone", http.StatusForbidden, map[string]any{"error": "security/Forbidden", "message": "denied"})
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{{Type: "gone", State: "absent"}}}))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{{Type: "gone", State: "absent"}}}))
 	require.Len(t, syncer.Results, 1)
 	assert.Equal(t, ActionFailed, syncer.Results[0].Action)
 	assert.ErrorContains(t, syncer.Results[0].Err, "denied")
@@ -288,7 +288,7 @@ func TestSyncAlarmMappingStateAbsentDeleteFails(t *testing.T) {
 func TestSyncAlarmMappingStateAbsentDryRun(t *testing.T) {
 	t.Run("without a session", func(t *testing.T) {
 		syncer := &Syncer{DryRun: true}
-		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{{Type: "gone", State: "absent"}}}))
+		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{{Type: "gone", State: "absent"}}}))
 		assert.Equal(t, []ChangeResult{
 			{Section: SectionAlarmMapping, Item: "gone", Action: ActionPlanned, Detail: "delete if it exists"},
 		}, syncer.Results)
@@ -297,7 +297,7 @@ func TestSyncAlarmMappingStateAbsentDryRun(t *testing.T) {
 	t.Run("compared with the tenant", func(t *testing.T) {
 		f := fakeAlarmMapping(t, map[string]string{"gone": "NONE|"})
 		syncer := &Syncer{DryRun: true, DryRunReader: f.Client()}
-		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mappings: []AlarmMappingSpec{
+		require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Items: []AlarmMappingSpec{
 			{Type: "gone", State: "absent"},
 			{Type: "missing", State: "absent"},
 		}}))
@@ -322,22 +322,22 @@ func TestLoadManifestAlarmMappingObjectForm(t *testing.T) {
 	path := writeManifest(t, `
 alarmMapping:
   mode: exact
-  mappings:
+  items:
     - type: c8y_NoisyAlarm
       severity: none
 `)
 	manifest, err := LoadManifest(path)
 	require.NoError(t, err)
-	assert.Equal(t, &AlarmMappingSectionSpec{
-		Mode:     AlarmMappingModeExact,
-		Mappings: []AlarmMappingSpec{{Type: "c8y_NoisyAlarm", Severity: "NONE"}},
+	assert.Equal(t, ManagedList[AlarmMappingSpec]{
+		Mode:  ListModeExact,
+		Items: []AlarmMappingSpec{{Type: "c8y_NoisyAlarm", Severity: "NONE"}},
 	}, manifest.AlarmMapping)
 	assert.True(t, manifest.AlarmMapping.Exact())
 
 	// The list is the short form of mode additive
 	list, err := LoadManifest(writeManifest(t, "alarmMapping:\n  - type: c8y_NoisyAlarm\n    severity: NONE\n"))
 	require.NoError(t, err)
-	assert.Equal(t, manifest.AlarmMapping.Mappings, list.AlarmMapping.Mappings)
+	assert.Equal(t, manifest.AlarmMapping.Items, list.AlarmMapping.Items)
 	assert.False(t, list.AlarmMapping.Exact())
 }
 
@@ -345,20 +345,20 @@ func TestLoadManifestAlarmMappingObjectFormErrors(t *testing.T) {
 	_, err := LoadManifest(writeManifest(t, "alarmMapping:\n  mode: exact\n  mapping: []\n"))
 	assert.ErrorContains(t, err, "mapping", "unknown fields of the object are errors")
 
-	_, err = LoadManifest(writeManifest(t, "alarmMapping:\n  mappings:\n    - type: foo\n      severity: MINOR\n      text: typo\n"))
+	_, err = LoadManifest(writeManifest(t, "alarmMapping:\n  items:\n    - type: foo\n      severity: MINOR\n      text: typo\n"))
 	assert.ErrorContains(t, err, "text", "unknown fields of a mapping are errors")
 
 	_, err = LoadManifest(writeManifest(t, "alarmMapping: MINOR\n"))
-	assert.ErrorContains(t, err, "alarmMapping must be a list of mappings or an object with mode and mappings")
+	assert.ErrorContains(t, err, "must be a list or an object with mode (additive or exact) and items")
 
-	_, err = LoadManifest(writeManifest(t, "alarmMapping:\n  mode: strict\n  mappings:\n    - {type: foo}\n"))
+	_, err = LoadManifest(writeManifest(t, "alarmMapping:\n  mode: strict\n  items:\n    - {type: foo}\n"))
 	assert.ErrorContains(t, err, `alarmMapping.mode: unknown mode "strict"`)
-	assert.ErrorContains(t, err, "alarmMapping.mappings[0]: severity is required", "errors name the path of the object form")
+	assert.ErrorContains(t, err, "alarmMapping.items[0]: severity is required", "errors name the path of the object form")
 }
 
 func TestValidateAlarmMappingExactTenantOptions(t *testing.T) {
 	m := &Manifest{
-		AlarmMapping: &AlarmMappingSectionSpec{Mode: AlarmMappingModeExact},
+		AlarmMapping: ManagedList[AlarmMappingSpec]{Mode: ListModeExact},
 		TenantOptions: []TenantOptionSpec{
 			{Category: AlarmMappingCategory, Key: "other", Value: "MAJOR|"},
 		},
@@ -379,9 +379,9 @@ func TestSyncAlarmMappingExact(t *testing.T) {
 	}
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{
-		Mode: AlarmMappingModeExact,
-		Mappings: []AlarmMappingSpec{
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{
+		Mode: ListModeExact,
+		Items: []AlarmMappingSpec{
 			{Type: "kept", Severity: "MINOR", Description: "x"},
 			{Type: "changed", Severity: "CRITICAL"},
 			{Type: "absent", State: "absent"},
@@ -417,7 +417,7 @@ func TestSyncAlarmMappingExactEmptyDeletesAll(t *testing.T) {
 	f.JSON("DELETE /tenant/options/alarm.type.mapping/b", http.StatusNoContent, nil)
 	syncer := &Syncer{Client: f.Client()}
 
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{Mode: AlarmMappingModeExact}))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{Mode: ListModeExact}))
 	assert.Len(t, f.Requests(http.MethodDelete, "/tenant/options"), 2)
 	assert.Empty(t, f.Requests(http.MethodPut, "/tenant/options"))
 }
@@ -425,16 +425,16 @@ func TestSyncAlarmMappingExactEmptyDeletesAll(t *testing.T) {
 func TestSyncAlarmMappingAdditiveEmptyDoesNothing(t *testing.T) {
 	f := newFakeC8y(t)
 	syncer := &Syncer{Client: f.Client()}
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), &AlarmMappingSectionSpec{}))
-	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), nil))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{}))
+	require.NoError(t, syncer.SyncAlarmMapping(context.Background(), ManagedList[AlarmMappingSpec]{}))
 	assert.Empty(t, f.Requests(http.MethodGet, "/tenant/options"), "nothing is read")
 	assert.Empty(t, syncer.Results)
 }
 
 func TestSyncAlarmMappingExactDryRun(t *testing.T) {
-	section := &AlarmMappingSectionSpec{
-		Mode:     AlarmMappingModeExact,
-		Mappings: []AlarmMappingSpec{{Type: "kept", Severity: "MINOR"}},
+	section := ManagedList[AlarmMappingSpec]{
+		Mode:  ListModeExact,
+		Items: []AlarmMappingSpec{{Type: "kept", Severity: "MINOR"}},
 	}
 
 	t.Run("without a session", func(t *testing.T) {
@@ -462,7 +462,7 @@ func TestIncludeMergesAlarmMappingMode(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "base.yaml", []byte(`alarmMapping:
   mode: exact
-  mappings:
+  items:
     - {type: a, severity: MINOR}
 `))
 	writeFile(t, dir, "overlay.yaml", []byte(`include:
@@ -474,13 +474,13 @@ alarmMapping:
   - path: base.yaml
 alarmMapping:
   mode: additive
-  mappings: []
+  items: []
 `))
 
 	manifest, err := LoadManifest(filepath.Join(dir, "overlay.yaml"))
 	require.NoError(t, err)
 	assert.True(t, manifest.AlarmMapping.Exact(), "the list form does not change the mode of the base file")
-	assert.Equal(t, []AlarmMappingSpec{{Type: "a", Severity: "MINOR"}, {Type: "b", Severity: "MAJOR"}}, manifest.AlarmMapping.Mappings)
+	assert.Equal(t, []AlarmMappingSpec{{Type: "a", Severity: "MINOR"}, {Type: "b", Severity: "MAJOR"}}, manifest.AlarmMapping.Items)
 
 	manifest, err = LoadManifest(filepath.Join(dir, "additive.yaml"))
 	require.NoError(t, err)
@@ -490,13 +490,13 @@ alarmMapping:
 func TestMarshalAlarmMapping(t *testing.T) {
 	mappings := []AlarmMappingSpec{{Type: "a", Severity: "MINOR"}}
 
-	additive, err := MarshalManifest(&Manifest{AlarmMapping: &AlarmMappingSectionSpec{Mappings: mappings}}, "test")
+	additive, err := MarshalManifest(&Manifest{AlarmMapping: ManagedList[AlarmMappingSpec]{Items: mappings}}, "test")
 	require.NoError(t, err)
 	assert.Contains(t, string(additive), "alarmMapping:\n  - type: a\n    severity: MINOR\n", "additive mappings are written as a list")
 
-	exact, err := MarshalManifest(&Manifest{AlarmMapping: &AlarmMappingSectionSpec{Mode: AlarmMappingModeExact, Mappings: mappings}}, "test")
+	exact, err := MarshalManifest(&Manifest{AlarmMapping: ManagedList[AlarmMappingSpec]{Mode: ListModeExact, Items: mappings}}, "test")
 	require.NoError(t, err)
-	assert.Contains(t, string(exact), "alarmMapping:\n  mode: exact\n  mappings:\n    - type: a\n      severity: MINOR\n")
+	assert.Contains(t, string(exact), "alarmMapping:\n  mode: exact\n  items:\n    - type: a\n      severity: MINOR\n")
 
 	// Both round trip
 	for _, content := range [][]byte{additive, exact} {
@@ -504,15 +504,15 @@ func TestMarshalAlarmMapping(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, content, 0o644))
 		loaded, err := LoadManifest(path)
 		require.NoError(t, err)
-		assert.Equal(t, mappings, loaded.AlarmMapping.Mappings)
+		assert.Equal(t, mappings, loaded.AlarmMapping.Items)
 	}
 }
 
 func TestAlarmMappingObjectSchema(t *testing.T) {
 	schema := compileSchema(t)
-	assert.NoError(t, validateYAML(t, schema, []byte("alarmMapping:\n  mode: exact\n  mappings:\n    - type: foo\n      severity: MINOR\n")))
+	assert.NoError(t, validateYAML(t, schema, []byte("alarmMapping:\n  mode: exact\n  items:\n    - type: foo\n      severity: MINOR\n")))
 	assert.NoError(t, validateYAML(t, schema, []byte("alarmMapping:\n  mode: exact\n")), "exact without mappings deletes all mappings")
 	assert.Error(t, validateYAML(t, schema, []byte("alarmMapping:\n  mode: strict\n")), "unknown mode")
 	assert.Error(t, validateYAML(t, schema, []byte("alarmMapping:\n  mode: exact\n  mapping: []\n")), "unknown property")
-	assert.Error(t, validateYAML(t, schema, []byte("alarmMapping:\n  mappings:\n    - type: foo\n")), "the mappings are checked too")
+	assert.Error(t, validateYAML(t, schema, []byte("alarmMapping:\n  items:\n    - type: foo\n")), "the mappings are checked too")
 }

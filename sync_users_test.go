@@ -31,11 +31,11 @@ users:
 
 	require.Len(t, manifest.GlobalRoles, 1)
 	assert.Equal(t, "operators", manifest.GlobalRoles[0].Name)
-	assert.Equal(t, []string{"ROLE_INVENTORY_READ", "ROLE_ALARM_READ"}, manifest.GlobalRoles[0].Permissions)
+	assert.Equal(t, []string{"ROLE_INVENTORY_READ", "ROLE_ALARM_READ"}, manifest.GlobalRoles[0].Permissions.Items)
 
 	require.Len(t, manifest.Users, 2)
 	assert.Equal(t, "jdoe@example.com", manifest.Users[0].Username)
-	assert.Equal(t, []string{"operators", "admins"}, manifest.Users[0].GlobalRoles)
+	assert.Equal(t, []string{"operators", "admins"}, manifest.Users[0].GlobalRoles.Items)
 	assert.True(t, manifest.Users[0].IsEnabled())
 	assert.True(t, manifest.Users[0].SendPasswordResetEmail)
 	assert.False(t, manifest.Users[1].IsEnabled())
@@ -67,7 +67,7 @@ func TestSyncGlobalRolesDryRun(t *testing.T) {
 	syncer := &Syncer{DryRun: true}
 
 	err := syncer.SyncGlobalRoles(context.Background(), []GlobalRoleSpec{
-		{Name: "operators", Permissions: []string{"ROLE_INVENTORY_READ", "ROLE_ALARM_READ"}},
+		{Name: "operators", Permissions: AdditiveList([]string{"ROLE_INVENTORY_READ", "ROLE_ALARM_READ"}...)},
 		{Name: "empty-group"},
 	})
 	require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestSyncUsersDryRun(t *testing.T) {
 	syncer := &Syncer{DryRun: true}
 
 	err := syncer.SyncUsers(context.Background(), []UserSpec{
-		{Username: "jdoe@example.com", GlobalRoles: []string{"operators", "admins"}},
+		{Username: "jdoe@example.com", GlobalRoles: AdditiveList([]string{"operators", "admins"}...)},
 		{Username: "svc-account"},
 	})
 	require.NoError(t, err)

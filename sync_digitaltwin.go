@@ -218,7 +218,7 @@ func digitalTwinGroups(model *dtm.Model) []digitalTwinGroup {
 // SyncDigitalTwin creates or updates the Digital Twin Manager definitions of
 // the manifest, in dependency order (property definitions before the asset
 // definitions using them). Definitions which already match are not written.
-// With prune, definitions tagged managedBy which are no longer declared are
+// With mode exact, definitions tagged managedBy which are no longer declared are
 // deleted.
 func (s *Syncer) SyncDigitalTwin(ctx context.Context, spec *DigitalTwinSpec) error {
 	if spec == nil {
@@ -237,8 +237,8 @@ func (s *Syncer) SyncDigitalTwin(ctx context.Context, spec *DigitalTwinSpec) err
 				s.record(SectionDigitalTwin, group.kind+" "+definitionKey(d), ActionPlanned, "create or update", nil)
 			}
 		}
-		if spec.PruneEnabled() {
-			s.record(SectionDigitalTwin, "prune", ActionPlanned,
+		if spec.Exact() {
+			s.record(SectionDigitalTwin, "mode exact", ActionPlanned,
 				fmt.Sprintf("delete definitions tagged %q which are not declared", spec.ManagedBy), nil)
 		}
 		return nil
@@ -246,7 +246,7 @@ func (s *Syncer) SyncDigitalTwin(ctx context.Context, spec *DigitalTwinSpec) err
 
 	result := s.Client.DigitalTwin.Apply(ctx, model, dtm.ApplyOptions{
 		ManagedBy:       spec.ManagedBy,
-		Prune:           spec.PruneEnabled(),
+		Prune:           spec.Exact(),
 		ContinueOnError: true,
 	})
 	if result.Data == nil {
@@ -436,8 +436,11 @@ func (spec *DigitalTwinSpec) validate() []string {
 		return nil
 	}
 	var errs []string
-	if spec.PruneEnabled() && strings.TrimSpace(spec.ManagedBy) == "" {
-		errs = append(errs, "digitalTwin: prune requires managedBy (the tag marking the definitions the manifest owns)")
+	if spec.Mode != "" && !slices.Contains(ListModes, strings.TrimSpace(spec.Mode)) {
+		errs = append(errs, fmt.Sprintf("digitalTwin.mode: unknown mode %q: supported values are %s", spec.Mode, strings.Join(ListModes, ", ")))
+	}
+	if spec.Exact() && strings.TrimSpace(spec.ManagedBy) == "" {
+		errs = append(errs, "digitalTwin: mode exact requires managedBy (the tag marking the definitions the manifest owns)")
 	}
 	for _, key := range spec.keys() {
 		seen := map[string]bool{}

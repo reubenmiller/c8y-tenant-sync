@@ -493,7 +493,7 @@ Rules:
 - **Relative paths**: relative `source.path` values in an included file are resolved against the directory of that file, not the main manifest. Hooks and commands declared in an included file run from that file's directory.
 - **Merge order**: the included files are merged first, in the listed order, then the content of the including file.
   - List sections are concatenated.
-  - Entries with an identity replace an earlier entry with the same identity, at the position of the earlier entry (the later definition wins). The identities are: tenant options (`category` + `key`), alarm mappings (`type`), features (`key`), retention rules (the selector `dataType`/`fragmentType`/`type`/`source`), microservices, extensions, applications, global roles, inventory roles, device profiles and command groups (`name`) and users (`userName`). The whole entry is replaced; fields are not merged, so a global role redefined in `prod.yaml` must list all its permissions.
+  - Entries with an identity replace an earlier entry with the same identity, at the position of the earlier entry (the later definition wins). The identities are: tenant options (`category` + `key`), alarm mappings (`type`), features (`key`), retention rules (the selector `dataType`/`fragmentType`/`type`/`source`), microservices, extensions, applications, global roles, inventory roles, device profiles and command groups (`name`) and users (`userName`). The whole entry is replaced; fields are not merged, so a global role redefined in `prod.yaml` must list all its permissions. Microservices are the exception: their entries are merged field by field (the later file's fields win, and the [manifest overrides](#manifest-overrides) are merged per value, with `appendRequiredRoles` combined), so an environment file can add `manifest` to a microservice declared in a base file.
   - Entries without an identity (trusted certificates, certificate revocation lists, software, firmware, configuration and SmartREST templates, which are matched by their files at run time) are all kept and applied in order.
   - `targets` and `certificateAuthority` of a later file replace those of earlier files.
   - `alarmMapping.mode` of a later file replaces the mode of earlier files when it sets one (a plain list sets none).
@@ -1152,6 +1152,61 @@ microservices:
   - name: my-microservice
     source:
       path: ./build/my-microservice.zip
+```
+
+#### Manifest overrides
+
+A build ships one `cumulocity.json`, so every environment would get the same size, scaling and roles. `manifest` overrides fields of the shipped manifest: the overrides are written into a copy of the downloaded zip before the upload, so each environment can set its own values without a new build. The other files of the zip (such as the image) are copied as they are.
+
+```yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+    manifest:
+      requestedResources: {cpu: 500m, memory: 2Gi}
+      resources: {cpu: "2", memory: 4Gi}
+      replicas: 2
+      scale: NONE
+      appendRequiredRoles: [ROLE_SMS_ADMIN]
+      livenessProbe: {initialDelaySeconds: 300}
+```
+
+| Field | What it does |
+|-------|--------------|
+| `resources`, `requestedResources` | `cpu` and `memory` as Kubernetes quantities above zero (`500m`, `2`, `4Gi`), as a string or a number. Each value set replaces the shipped one; the others stay as shipped |
+| `replicas` | The number of instances, 1 or more |
+| `scale` | `NONE` or `AUTO` |
+| `appendRequiredRoles` | Roles (`ROLE_...`) added to the shipped `requiredRoles`, without duplicates. Roles are only added, never removed |
+| `livenessProbe`, `readinessProbe` | Timings merged into the shipped probe: `initialDelaySeconds` (0 or more), `periodSeconds`, `timeoutSeconds`, `failureThreshold` and, for `readinessProbe` only, `successThreshold` (1 or more). The check (`httpGet`, `exec` or `tcpSocket`) stays as shipped, so the shipped manifest must define the probe |
+| `description` | The description of the microservice |
+
+The other fields of the manifest, such as `version` and `isolation`, can't be overridden. A request above its limit is rejected, also when only the limit is lowered below the shipped request.
+
+With `manifest`, the version alone no longer decides. When the microservice already runs the source version, the source is downloaded and the stored manifest of the microservice is compared with the shipped manifest plus the overrides (the fields in the table above, with `requiredRoles` compared as a set). When they differ, the zip is uploaded again at the same version, so a size change needs no new release:
+
+```
+  ↻ [microservices] my-service (updated): manifest: resources, replicas differs (re-uploaded my-service-1.4.0.zip with manifest overrides)
+```
+
+Since the comparison includes the shipped manifest, removing an override reverts it on the next run: the shipped value is uploaded again. An empty `manifest: {}` reverts every override. Removing the whole `manifest` field turns the comparison off (the version decides again, and the source is no longer downloaded when the version matches), so set `manifest: {}` until the overridden microservice has been uploaded again. `--dry` plans the entry without downloading anything.
+
+Per-environment values come from [`include`](#composing-manifests): a base manifest declares the microservice and its source, and each environment's file adds `manifest`. Entries of the same microservice are merged field by field, so the environment file only lists what it changes:
+
+```yaml
+# base.yaml
+microservices:
+  - name: my-service
+    source:
+      github: {repo: acme/my-service, assets: ["my-service-*.zip"]}
+
+# prod.yaml
+include: [base.yaml]
+microservices:
+  - name: my-service
+    manifest:
+      resources: {cpu: "4", memory: 8Gi}
+      replicas: 3
 ```
 
 #### Web applications from releases (cloning built-in applications)

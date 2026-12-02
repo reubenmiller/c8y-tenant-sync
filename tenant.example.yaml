@@ -179,6 +179,13 @@ microservices:
     source:
       path: ./build/my-microservice.zip
       optional: true # skip instead of failing when the file does not exist
+    # Override fields of the cumulocity.json in the zip, e.g. per environment.
+    # The zip is uploaded again at the same version when the stored manifest
+    # differs from the shipped manifest plus these overrides
+    manifest:
+      resources: {cpu: "2", memory: 4Gi}
+      replicas: 2
+      appendRequiredRoles: [ROLE_SMS_ADMIN]
 
   # A file from an http(s) server, with the credentials of a named source
   # (see sources below)

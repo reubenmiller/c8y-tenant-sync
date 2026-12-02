@@ -458,6 +458,11 @@ type MicroserviceSpec struct {
 	// microservice is created if missing, and the binary uploaded when the
 	// microservice has none or the source version differs (or with --force).
 	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the microservice binary (zip) comes from; must resolve to a single file. The microservice is created if missing, and the binary is uploaded when the microservice has no binary yet or the source version (from the filename or the GitHub release tag) differs from the microservice manifest.version (or on every run with --force)"`
+
+	// Manifest overrides fields of the cumulocity.json in the zip of the
+	// source. The binary is also uploaded again at the same version when the
+	// stored manifest differs from the shipped manifest plus the overrides.
+	Manifest *MicroserviceManifestSpec `yaml:"manifest" json:"manifest,omitempty" jsonschema:"description=Overrides of the cumulocity.json in the zip of the source (requires a source). The binary is also uploaded again at the same version when the stored manifest differs from the shipped manifest plus these overrides, so removing an override reverts it; an empty object reverts every override"`
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -1820,9 +1825,31 @@ func loadManifests(paths []string, opts LoadOptions) (*Manifest, *manifestLoader
 		}
 		return nil, nil, err
 	}
+	if err := manifest.validateMerged(); err != nil {
+		for _, dir := range loader.tempDirs {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, nil, err
+	}
 	manifest.IncludedFiles = loader.files
 	manifest.tempDirs = loader.tempDirs
 	return manifest, loader, nil
+}
+
+// validateMerged checks what can only be checked once every file is merged,
+// such as a microservice whose manifest overrides and source come from
+// different files
+func (m *Manifest) validateMerged() error {
+	var errs []string
+	for _, ms := range m.Microservices {
+		if ms.Manifest != nil && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: manifest overrides require a source (they are applied to the uploaded zip)", ms.Name))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
 }
 
 // Cleanup removes the temp directory of the bundles which were extracted
@@ -1921,6 +1948,13 @@ func (m *Manifest) Validate() error {
 		if ms.Source != nil {
 			if err := ms.Source.Validate(); err != nil {
 				errs = append(errs, fmt.Sprintf("microservices[%d]: %v", i, err))
+			}
+		}
+		if ms.Manifest != nil {
+			// The source may come from another file (include), so it is
+			// only required after merging (validateMerged)
+			for _, err := range ms.Manifest.Validate() {
+				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
 			}
 		}
 	}

@@ -452,7 +452,7 @@ type MicroserviceSpec struct {
 	Subscribed *bool `yaml:"subscribed" json:"subscribed,omitempty" jsonschema:"description=Desired subscription state (defaults to true when omitted); false unsubscribes the microservice from the target tenant"`
 
 	Key         string `yaml:"key" json:"key,omitempty" jsonschema:"description=Application key used when creating the microservice from a source (defaults to <name>-application-key)"`
-	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=Context path used when creating the microservice from a source (defaults to the name)"`
+	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=Context path used when creating the microservice from a source (defaults to the name). It also replaces another contextPath declared in the cumulocity.json of the uploaded zip, so variants of one microservice (entries with the same source) can each have their own; at most one subscribed variant may leave it out"`
 
 	// Source provides the microservice binary (a single zip file). The
 	// microservice is created if missing, and the binary uploaded when the
@@ -1857,6 +1857,7 @@ func (m *Manifest) validateMerged() error {
 			errs = append(errs, fmt.Sprintf("microservices %q: manifest overrides require a source (they are applied to the uploaded zip)", ms.Name))
 		}
 	}
+	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
 		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
 	}

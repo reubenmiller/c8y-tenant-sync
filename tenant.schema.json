@@ -1494,7 +1494,7 @@
         },
         "contextPath": {
           "type": "string",
-          "description": "Context path used when creating the microservice from a source (defaults to the name)"
+          "description": "Context path used when creating the microservice from a source (defaults to the name). It also replaces another contextPath declared in the cumulocity.json of the uploaded zip"
         },
         "source": {
           "$ref": "#/$defs/Source",

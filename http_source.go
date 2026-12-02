@@ -263,10 +263,18 @@ func sameOrigin(a, b *url.URL) bool {
 // default client)
 const maxRedirects = 10
 
-// downloadHTTP downloads a file with basic authentication. The credentials
-// are only sent while the redirects stay on the scheme, host and port of the
-// first URL: once a redirect leaves it, they are not sent again.
+// downloadHTTP downloads a file with basic authentication, once per run.
+// The credentials are only sent while the redirects stay on the scheme, host
+// and port of the first URL: once a redirect leaves it, they are not sent
+// again.
 func (r *SourceResolver) downloadHTTP(target *url.URL, server *HTTPServerSpec, dir, dest string) error {
+	return r.downloads.once(dest, func() error {
+		return r.downloadHTTPTo(target, server, dir, dest)
+	})
+}
+
+// downloadHTTPTo downloads the file of an http source (see downloadHTTP)
+func (r *SourceResolver) downloadHTTPTo(target *url.URL, server *HTTPServerSpec, dir, dest string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

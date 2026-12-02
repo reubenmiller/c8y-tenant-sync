@@ -180,10 +180,32 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--report-format` | *(from the extension)* | Format of the `--report` files: `json` or `markdown` |
 | `--github-summary` | `true` | Inside GitHub Actions, append the Markdown report to the step summary; `--github-summary=false` turns it off. No effect elsewhere |
 | `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
+| `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
+| `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
 | `--verbose` | | Detailed logging |
 | `--debug` | | Verbose logging + HTTP request/response details |
 
 Sections are applied in a fixed order: child tenants (once, before the targets are resolved), tenant options, features, retention rules, Cumulocity CA, trusted certificates, certificate revocation lists, microservices, extensions, web applications, device groups, global roles, inventory roles, users, login options, software, firmware, configuration, SmartREST templates, device profiles, then commands. So users can be given roles created in the same run, profiles can reference repository items synced in the same run, and custom commands can build on everything the manifest declares.
+
+### Retries and timeouts
+
+Requests which fail for a short time, such as a dropped connection, a proxy restart or a tenant which is busy, are retried, so one hiccup does not fail the item:
+
+- Downloads (GitHub, Cloudsmith and http sources) and idempotent platform requests (`GET`, `PUT`, `DELETE`) are retried on connection errors, timeouts and HTTP `408`, `429` and `5xx` responses (except `501`). Requests which create something (`POST`), such as a binary upload, are never retried, since repeating them could create the item twice.
+- The wait doubles with every retry (from 1s for downloads and 2s for platform requests, up to 30s), or is what a `Retry-After` header asks for (for downloads at most 2 minutes).
+- A download which breaks off midway resumes where it stopped with a `Range` request, when the server supports ranges (`Accept-Ranges: bytes`). Otherwise the download fails and the item is reported as failed.
+
+`--retries` sets how often a request is retried (default `3`, `0` turns retries off), and `--timeout` limits each attempt of a request, including the transfer of its body. A request which runs out of time is retried like a failed one. Without `--timeout`, platform requests have no time limit and a download has 30 minutes. Set the timeout generously when the run uploads large binaries, since an upload which runs out of time fails (and is not retried).
+
+Both can also be set in the manifest; the flags win:
+
+```yaml
+requests:
+  retries: 5      # 0-10 (default 3)
+  timeout: 10m    # Go duration (default: no limit for platform requests, 30m for downloads)
+```
+
+A `requests` section of a later file replaces the one of an earlier file (see [Composing manifests](#composing-manifests)).
 
 ### Run reports
 
@@ -495,7 +517,7 @@ Rules:
   - List sections are concatenated.
   - Entries with an identity replace an earlier entry with the same identity, at the position of the earlier entry (the later definition wins). The identities are: tenant options (`category` + `key`), alarm mappings (`type`), features (`key`), retention rules (the selector `dataType`/`fragmentType`/`type`/`source`), microservices, extensions, applications, global roles, inventory roles, device profiles and command groups (`name`) and users (`userName`). The whole entry is replaced; fields are not merged, so a global role redefined in `prod.yaml` must list all its permissions. Microservices are the exception: their entries are merged field by field (the later file's fields win, and the [manifest overrides](#manifest-overrides) are merged per value, with `appendRequiredRoles` combined), so an environment file can add `manifest` to a microservice declared in a base file.
   - Entries without an identity (trusted certificates, certificate revocation lists, software, firmware, configuration and SmartREST templates, which are matched by their files at run time) are all kept and applied in order.
-  - `targets` and `certificateAuthority` of a later file replace those of earlier files.
+  - `targets`, `certificateAuthority` and `requests` of a later file replace those of earlier files.
   - `alarmMapping.mode` of a later file replaces the mode of earlier files when it sets one (a plain list sets none).
   - `hooks.pre` and `hooks.post` are concatenated, and so are the `pre` and `post` hooks of each section in `hooks.sections`.
 

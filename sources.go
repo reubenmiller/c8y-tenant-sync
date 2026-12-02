@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 // ErrNothingToDo marks resolution failures that mean "no artifacts available"
@@ -79,9 +78,16 @@ func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolv
 		BaseDir:      baseDir,
 		WorkDir:      workDir,
 		SkipDownload: skipDownload,
-		HTTPClient:   &http.Client{Timeout: 30 * time.Minute},
+		HTTPClient:   DefaultRequestSettings().HTTPClient(),
 		downloads:    &downloadCache{},
 	}
+}
+
+// withRequests makes the resolver retry and time out its requests as
+// configured
+func (r *SourceResolver) withRequests(settings RequestSettings) *SourceResolver {
+	r.HTTPClient = settings.HTTPClient()
+	return r
 }
 
 // Resolve returns the artifacts described by the source

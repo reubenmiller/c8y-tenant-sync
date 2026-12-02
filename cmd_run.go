@@ -37,6 +37,10 @@ type runOptions struct {
 	reportFormat      string
 	failOnChange      bool
 	githubSummary     bool
+	// retries and timeout are nil unless the flags were given (the
+	// manifest's requests section applies otherwise)
+	retries *int
+	timeout *time.Duration
 
 	allowRemoteCommands bool
 }
@@ -75,15 +79,24 @@ current directory.`,
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
 			example{"run tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
 			example{"run tenant.yaml --dry --fail-on-change", "Exit with an error when the tenant differs from the manifest (drift check)"},
+			example{"run tenant.yaml --retries 5 --timeout 10m", "Retry failed requests up to 5 times and give each request 10 minutes"},
 		),
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeManifestFileList,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("retries") {
+				opts.retries = nil
+			}
+			if !cmd.Flags().Changed("timeout") {
+				opts.timeout = nil
+			}
 			return runSync(opts, args)
 		},
 	}
 
 	flags := cmd.Flags()
+	opts.retries = flags.Int("retries", DefaultRequestRetries, fmt.Sprintf("How often a failed request is retried (0-%d): downloads and idempotent platform requests on connection errors, 408, 429 and 5xx (overrides requests.retries)", MaxRequestRetries))
+	opts.timeout = flags.Duration("timeout", 0, "Time limit of a single request, e.g. 10m (default: no limit for platform requests, 30m for downloads; overrides requests.timeout)")
 	flags.StringArrayVar(&opts.manifests, "manifest", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to apply (default: all). Sections: "+strings.Join(SectionOrder, ", "))
 	flags.BoolVar(&opts.dryRun, "dry", false, "Preview the changes without applying them")
@@ -221,6 +234,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		return fmt.Errorf("--concurrency must be between 1 and 20, got %d", opts.concurrency)
 	}
 
+	requests, err := resolveRequestSettings(manifest.Requests, opts.retries, opts.timeout)
+	if err != nil {
+		return err
+	}
+
 	fmt.Println("╔══════════════════════════════════════════╗")
 	fmt.Println("║        Tenant Sync for Cumulocity        ║")
 	fmt.Println("╚══════════════════════════════════════════╝")
@@ -251,6 +269,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 		if err != nil {
 			return err
 		}
+		requests.ApplyTo(client)
 		if secrets.Tenant == "" && len(secrets.Generated()) > 0 {
 			// The session has no tenant ID: look it up for the secrets file
 			if tenant := client.Tenants.Current.Get(context.Background(), currenttenant.GetOptions{}); tenant.Err == nil {
@@ -273,6 +292,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 	var dryRunReader *api.Client
 	if dryRun && dryRunReadsTenant(manifest, onlySections) {
 		if reader, err := runtime.NewClient(opts.debug); err == nil {
+			requests.ApplyTo(reader)
 			dryRunReader = reader
 		}
 	}
@@ -280,12 +300,13 @@ func runSync(opts *runOptions, args []string) (err error) {
 	syncer := &Syncer{
 		Client:       client,
 		DryRunReader: dryRunReader,
-		Resolver:     NewSourceResolver(manifestBaseDir(manifestPath), workDir, dryRun).withSources(manifest.Sources),
+		Resolver:     NewSourceResolver(manifestBaseDir(manifestPath), workDir, dryRun).withSources(manifest.Sources).withRequests(requests),
 		DryRun:       dryRun,
 		Force:        opts.force,
 		Concurrency:  opts.concurrency,
 		Targets:      targets,
 		Secrets:      secrets,
+		Requests:     &requests,
 	}
 
 	startTime := time.Now()

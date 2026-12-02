@@ -151,6 +151,10 @@ type Syncer struct {
 	// the tenant; it never writes.
 	DryRunReader *api.Client
 
+	// Requests are the retries and the timeout of the clients the syncer
+	// creates itself (nil: the defaults of the Cumulocity client)
+	Requests *RequestSettings
+
 	// Targets overrides the manifest targets section (set from CLI flags)
 	Targets *TargetsSpec
 

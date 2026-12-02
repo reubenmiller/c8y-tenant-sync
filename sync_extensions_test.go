@@ -184,6 +184,130 @@ func TestExtensionArchiveMustMatchTheName(t *testing.T) {
 	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications"))
 }
 
+func TestExtensionIsCreatedWithAvailability(t *testing.T) {
+	f := fakeExtensionTenant(t)
+	f.JSON("POST /application/applications", http.StatusCreated, extension("77", "my-widget-plugin", "my-widget", "t123"))
+	f.JSON("POST /application/applications/77/versions", http.StatusCreated, extVersion("1.2.0", "latest"))
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: ExtensionAvailabilityShared, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionCreated, r.Action, r.Err)
+	assert.Equal(t, "created and uploaded version 1.2.0 (my-widget-plugin-1.2.0.zip)", r.Detail)
+	created := exactRequests(f, http.MethodPost, "/application/applications")
+	require.Len(t, created, 1)
+	assert.Equal(t, "SHARED", created[0].Body["availability"], "the availability is set when the extension is created")
+	assert.Empty(t, putsWith(f, "77", "availability"))
+}
+
+func TestExtensionAvailabilityIsKeptInSync(t *testing.T) {
+	shared := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.2.0", "latest"))
+	shared["availability"] = "PRIVATE"
+	f := fakeExtensionTenant(t, shared)
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: ExtensionAvailabilityShared, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "version 1.2.0 already uploaded; availability PRIVATE -> SHARED", r.Detail)
+	puts := putsWith(f, "77", "availability")
+	require.Len(t, puts, 1)
+	assert.Equal(t, map[string]any{"availability": "SHARED"}, puts[0].Body, "only the availability is changed")
+	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications/77/versions"))
+}
+
+func TestExtensionAvailabilityIsChangedWithANewVersion(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.0.0", "latest"))
+	ext["availability"] = "SHARED"
+	f := fakeExtensionTenant(t, ext)
+	f.JSON("POST /application/applications/77/versions", http.StatusCreated, extVersion("1.2.0", "latest"))
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: ExtensionAvailabilityPrivate, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "uploaded version 1.2.0 (my-widget-plugin-1.2.0.zip); availability SHARED -> PRIVATE", r.Detail)
+	assert.Len(t, putsWith(f, "77", "availability"), 1)
+	assert.Len(t, f.Requests(http.MethodPost, "/application/applications/77/versions"), 1)
+}
+
+func TestExtensionAvailabilityUnsetOrMatchingIsUnchanged(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.2.0", "latest"))
+	ext["availability"] = "SHARED"
+	f := fakeExtensionTenant(t, ext)
+	s := newFakeSyncer(t, f)
+
+	zip := widgetZip(t, "my-widget-plugin", "1.2.0")
+	for _, availability := range []string{"", ExtensionAvailabilityShared} {
+		s.Results = nil
+		s.extensionsDone = nil
+		require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+			{Name: "my-widget-plugin", Availability: availability, Source: Source{Path: zip}},
+		}))
+		r := resultFor(t, s, SectionExtensions)
+		assert.Equal(t, ActionUnchanged, r.Action, r.Err)
+		assert.Equal(t, "version 1.2.0 already uploaded", r.Detail)
+	}
+	assert.Empty(t, f.Requests(http.MethodPut, "/application/applications/77"))
+}
+
+func TestExtensionAvailabilityFailure(t *testing.T) {
+	ext := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.2.0", "latest"))
+	ext["availability"] = "PRIVATE"
+	f := fakeExtensionTenant(t, ext)
+	f.JSON("PUT /application/applications/77", http.StatusForbidden, map[string]any{"error": "security/Forbidden", "message": "access denied"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: ExtensionAvailabilityMarket, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionFailed, r.Action)
+	assert.Equal(t, "set availability MARKET", r.Detail)
+}
+
+func TestExtensionAvailabilityDryRun(t *testing.T) {
+	f := fakeExtensionTenant(t)
+	s := newFakeSyncer(t, f)
+	s.DryRun = true
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: ExtensionAvailabilityShared, Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+
+	r := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionPlanned, r.Action)
+	assert.Equal(t, "create if missing, upload the source version if it is not on the extension yet, availability SHARED", r.Detail)
+}
+
+func TestExtensionAvailabilityValidation(t *testing.T) {
+	err := (&Manifest{Extensions: []ExtensionSpec{
+		{Name: "my-widget-plugin", Availability: "shared", Source: Source{Path: "my-widget-plugin-1.0.0.zip"}},
+	}}).Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `extensions[0]: availability must be PRIVATE, SHARED or MARKET, got "shared"`)
+
+	for _, availability := range []string{"", ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket} {
+		err := (&Manifest{Extensions: []ExtensionSpec{
+			{Name: "my-widget-plugin", Availability: availability, Source: Source{Path: "my-widget-plugin-1.0.0.zip"}},
+		}}).Validate()
+		assert.NoError(t, err, availability)
+	}
+}
+
 func ownWebApp(remotes map[string]any) map[string]any {
 	return map[string]any{
 		"id": "42", "name": "devicemanagement", "type": "HOSTED", "contextPath": "devicemanagement",

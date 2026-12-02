@@ -32,7 +32,11 @@ func (s *Syncer) SyncExtensions(ctx context.Context, specs []ExtensionSpec) erro
 		s.extensionsDone[spec.Name] = true
 
 		if s.DryRun {
-			s.record(SectionExtensions, spec.Name, ActionPlanned, "create if missing, upload the source version if it is not on the extension yet", nil)
+			detail := "create if missing, upload the source version if it is not on the extension yet"
+			if spec.Availability != "" {
+				detail += ", availability " + spec.Availability
+			}
+			s.record(SectionExtensions, spec.Name, ActionPlanned, detail, nil)
 			continue
 		}
 		s.ensureExtension(ctx, spec)
@@ -70,8 +74,18 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "lookup", err)
 		return
 	}
+	// changed describes the availability change of an existing extension,
+	// which is made before any upload
+	changed := ""
+	if existing != nil {
+		changed, err = s.syncExtensionAvailability(ctx, spec, *existing)
+		if err != nil {
+			s.record(SectionExtensions, spec.Name, ActionFailed, "set availability "+spec.Availability, err)
+			return
+		}
+	}
 	if existing != nil && version != "" && hasExtensionVersion(*existing, version) {
-		s.recordUploadedExtension(ctx, spec, *existing, version)
+		s.recordUploadedExtension(ctx, spec, *existing, version, changed)
 		return
 	}
 
@@ -105,7 +119,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		return
 	}
 	if existing != nil && hasExtensionVersion(*existing, version) {
-		s.recordUploadedExtension(ctx, spec, *existing, version)
+		s.recordUploadedExtension(ctx, spec, *existing, version, changed)
 		return
 	}
 
@@ -124,6 +138,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		if manifest.Package != "" {
 			plugin.Manifest.WithPackage(manifest.Package)
 		}
+		plugin.Availability = spec.Availability
 		result := s.Client.UIPlugins.Create(ctx, plugin)
 		if result.Err != nil {
 			s.record(SectionExtensions, spec.Name, ActionFailed, "create extension", result.Err)
@@ -144,7 +159,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		return
 	}
 
-	detail := fmt.Sprintf("uploaded version %s (%s)", version, files[0].Filename)
+	detail := fmt.Sprintf("uploaded version %s (%s)", version, files[0].Filename) + changed
 	if created || slices.Contains(tags, applicationplugins.VersionLatest) {
 		// Like the extensions uploaded in the Administration application, the
 		// latest version is the active one
@@ -254,13 +269,37 @@ func (e errExtensionNotFound) Error() string {
 	return fmt.Sprintf("extension %q not found (upload it with the extensions section, or check its name or context path in the Extensions page of the Administration application)", e.name)
 }
 
+// syncExtensionAvailability sets the availability of an existing extension
+// when the entry sets one which differs. It returns the change for the
+// detail of the entry ("" when nothing changed).
+func (s *Syncer) syncExtensionAvailability(ctx context.Context, spec ExtensionSpec, plugin jsonmodels.UIPlugin) (string, error) {
+	current := plugin.Get("availability").String()
+	if spec.Availability == "" || current == spec.Availability {
+		return "", nil
+	}
+	s.extensionCache = nil
+	if result := s.Client.UIPlugins.Update(ctx, plugin.ID(), &plugins.Plugin{Availability: spec.Availability}); result.Err != nil {
+		return "", result.Err
+	}
+	if current == "" {
+		return "; availability set to " + spec.Availability, nil
+	}
+	return fmt.Sprintf("; availability %s -> %s", current, spec.Availability), nil
+}
+
 // recordUploadedExtension records an extension whose version is already
 // uploaded. An extension without an active version (uploaded by earlier
 // versions of the tool) gets the version with the latest tag activated.
-func (s *Syncer) recordUploadedExtension(ctx context.Context, spec ExtensionSpec, plugin jsonmodels.UIPlugin, version string) {
-	detail := "version " + version + " already uploaded"
+// changed is the availability change made before (see
+// syncExtensionAvailability).
+func (s *Syncer) recordUploadedExtension(ctx context.Context, spec ExtensionSpec, plugin jsonmodels.UIPlugin, version, changed string) {
+	detail := "version " + version + " already uploaded" + changed
 	if plugin.ActiveVersionID() != "" {
-		s.record(SectionExtensions, spec.Name, ActionUnchanged, detail, nil)
+		action := ActionUnchanged
+		if changed != "" {
+			action = ActionUpdated
+		}
+		s.record(SectionExtensions, spec.Name, action, detail, nil)
 		return
 	}
 	active := resolveExtensionVersion(plugin, applicationplugins.VersionLatest)

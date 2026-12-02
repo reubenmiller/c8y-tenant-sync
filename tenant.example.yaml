@@ -202,6 +202,10 @@ extensions:
     source:
       path: ./build/my-widget-plugin-1.0.0.zip
       optional: true
+    # Who can see and install the extension: PRIVATE (the tenant running the
+    # sync), SHARED (its subtenants too) or MARKET (every tenant). Set when
+    # the extension is created and kept in sync; left as it is when not set
+    availability: SHARED
 
 # Subscribe web applications to the target tenant (idempotent)
 applications:

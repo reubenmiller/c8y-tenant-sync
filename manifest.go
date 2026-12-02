@@ -482,7 +482,18 @@ type ExtensionSpec struct {
 
 	// Tags are set on a newly uploaded version (defaults to latest)
 	Tags []string `yaml:"tags" json:"tags,omitempty" jsonschema:"description=Tags of a newly uploaded version (defaults to [latest]; an empty list uploads the version without tags)"`
+
+	// Availability of the extension, set when it is created and kept in
+	// sync afterwards (left as it is when empty)
+	Availability string `yaml:"availability" json:"availability,omitempty" jsonschema:"description=Who can see and install the extension: PRIVATE for the tenant running the sync only\\, SHARED for its subtenants too\\, MARKET for every tenant. Set when the extension is created and kept in sync on every run; when not set\\, a new extension gets the platform default (PRIVATE) and the availability of an existing one is left as it is,enum=PRIVATE,enum=SHARED,enum=MARKET"`
 }
+
+// Extension availabilities
+const (
+	ExtensionAvailabilityPrivate = "PRIVATE"
+	ExtensionAvailabilityShared  = "SHARED"
+	ExtensionAvailabilityMarket  = "MARKET"
+)
 
 // ApplicationSpec subscribes a web application (by name) to the target
 // tenant, or unsubscribes it with subscribed: false. With a source, a web
@@ -1968,6 +1979,11 @@ func (m *Manifest) Validate() error {
 		extensionNames[ext.Name] = true
 		if err := ext.Source.Validate(); err != nil {
 			errs = append(errs, fmt.Sprintf("extensions[%d]: %v", i, err))
+		}
+		switch ext.Availability {
+		case "", ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket:
+		default:
+			errs = append(errs, fmt.Sprintf("extensions[%d]: availability must be %s, %s or %s, got %q", i, ExtensionAvailabilityPrivate, ExtensionAvailabilityShared, ExtensionAvailabilityMarket, ext.Availability))
 		}
 	}
 	for i, app := range m.Applications {

@@ -20,7 +20,7 @@ func newValidateCmd() *cobra.Command {
 Unknown fields are errors. Use --check-sources to also resolve every source (local
 paths must exist, GitHub releases must have matching assets).
 
-Several manifests (repeated -f flags or several arguments) are validated and merged
+Several manifests (several arguments or repeated --manifest flags) are validated and merged
 in order, like files included in that order: later files win.
 
 A manifest can also be an http(s) URL. Hooks and commands of remote manifests
@@ -32,7 +32,7 @@ current directory.`,
 			example{"validate tenant.yaml", "Validate the manifest schema (unknown fields are errors)"},
 			example{"validate base.yaml prod.yaml", "Validate the merge of two manifests (prod.yaml wins)"},
 			example{"validate https://example.com/tenant.yaml", "Validate a manifest fetched from a URL"},
-			example{"validate -f - < tenant.yaml", "Validate a manifest read from stdin"},
+			example{"validate - < tenant.yaml", "Validate a manifest read from stdin"},
 			example{"validate tenant.yaml --check-sources", "Also check that every local path exists and every GitHub release has matching assets"},
 		),
 		Args:              cobra.ArbitraryArgs,
@@ -46,7 +46,7 @@ current directory.`,
 			return runValidate(manifestPaths, checkSources, allowRemoteCommands)
 		},
 	}
-	cmd.Flags().StringArrayVarP(&manifestFlags, "manifest", "f", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
+	cmd.Flags().StringArrayVar(&manifestFlags, "manifest", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
 	cmd.Flags().BoolVar(&checkSources, "check-sources", false, "Also resolve every source (local paths must exist, GitHub releases must have matching assets)")
 	cmd.Flags().BoolVar(&allowRemoteCommands, "allow-remote-commands", false, "Allow hooks and commands in manifests fetched from a URL")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Enable detailed logging")

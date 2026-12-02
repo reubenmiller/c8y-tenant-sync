@@ -25,7 +25,7 @@ func TestManifestPathsFromArgs(t *testing.T) {
 	assert.Equal(t, []string{"base.yaml", "prod.yaml"}, paths)
 
 	_, err = manifestPathsFromArgs([]string{"base.yaml"}, []string{"prod.yaml"})
-	assert.ErrorContains(t, err, "either with -f or as arguments, not both")
+	assert.ErrorContains(t, err, "either with --manifest or as arguments, not both")
 
 	_, err = manifestPathsFromArgs([]string{""}, nil)
 	assert.Error(t, err)
@@ -110,7 +110,7 @@ func TestValidateMultipleManifests(t *testing.T) {
 
 	for _, args := range [][]string{
 		{"validate", base, prod},
-		{"validate", "-f", base, "-f", prod},
+		{"validate", "--manifest", base, "--manifest", prod},
 	} {
 		var runErr error
 		stdout, _ := captureStdio(t, func() {
@@ -123,7 +123,7 @@ func TestValidateMultipleManifests(t *testing.T) {
 
 	var err error
 	captureStdio(t, func() {
-		err = runRoot(t, "validate", "-f", base, prod)
+		err = runRoot(t, "validate", "--manifest", base, prod)
 	})
 	assert.ErrorContains(t, err, "not both")
 

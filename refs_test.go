@@ -216,7 +216,7 @@ users:
 
 	var runErr error
 	stdout, stderr := captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest, "--debug")
+		runErr = runRoot(t, "run", manifest, "--debug")
 	})
 	require.NoError(t, runErr, "stdout: %s\nstderr: %s", stdout, stderr)
 
@@ -245,7 +245,7 @@ func TestRunFailsOnMissingEnvRef(t *testing.T) {
 	manifest := writeManifest(t, "users:\n  - email: svc@example.invalid\n    passwordFrom:\n      env: TS_NOT_SET\n")
 	var runErr error
 	captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	assert.ErrorContains(t, runErr, "users[0].passwordFrom: environment variable TS_NOT_SET is not set or empty")
 	assert.Empty(t, f.Requests(http.MethodPost, "/"), "nothing is applied")
@@ -253,7 +253,7 @@ func TestRunFailsOnMissingEnvRef(t *testing.T) {
 	// Also in a dry run
 	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
 	captureStdio(t, func() {
-		runErr = runRoot(t, "run", "-f", manifest)
+		runErr = runRoot(t, "run", manifest)
 	})
 	assert.ErrorContains(t, runErr, "TS_NOT_SET is not set or empty")
 }

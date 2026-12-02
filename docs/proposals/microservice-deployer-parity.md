@@ -260,7 +260,7 @@ MSD exits with a code per failure category (2 download, 3 platform, 4 subscripti
 Decided: documentation only, no new exit codes. Add a section to the README for pipelines moving from MSD which shows how to read the JSON report instead, for example:
 
 ```sh
-c8y tenant-sync run -f tenant.yaml --report report.json || true
+c8y tenant-sync run tenant.yaml --report report.json || true
 jq -r '.results[] | select(.action == "failed") | "\(.section)\t\(.item)\t\(.error)"' report.json
 jq -e '.summary.status != "failed"' report.json > /dev/null
 ```

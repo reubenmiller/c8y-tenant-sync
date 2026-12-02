@@ -3,8 +3,8 @@
 # Example tenant-sync manifest
 #
 # Validate with: c8y tenant-sync validate tenant.yaml
-# Preview with:  c8y tenant-sync run -f tenant.yaml --dry
-# Apply with:    c8y tenant-sync run -f tenant.yaml
+# Preview with:  c8y tenant-sync run tenant.yaml --dry
+# Apply with:    c8y tenant-sync run tenant.yaml
 #
 # Environment variables are expanded with ${VAR} syntax before parsing,
 # so secrets (e.g. GitHub tokens) can be injected from the environment.

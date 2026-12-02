@@ -120,6 +120,7 @@ func TestRemoteManifestErrors(t *testing.T) {
 		"/inner.yaml":    "include:\n  - gone.yaml\n",
 		"/sf.yaml":       "smartFunctions:\n  - name: r\n    input: {topicPattern: 'x/*'}\n    codeFile: rule.js\n",
 		"/dtm.yaml":      "digitalTwin:\n  propertyDefinitions:\n    - source: {path: ./dtm}\n",
+		"/creds.yaml":    "sources:\n  staging:\n    http: {baseUrl: 'https://a.example.com', username: u, passwordFrom: {env: P}}\n",
 	})
 
 	cases := map[string]string{
@@ -131,6 +132,7 @@ func TestRemoteManifestErrors(t *testing.T) {
 		"/commands.yaml": "--allow-remote-commands",
 		"/sf.yaml":       `smartFunctions[0].codeFile: source.path "rule.js" is not supported`,
 		"/dtm.yaml":      `digitalTwin.propertyDefinitions[0]: source.path "./dtm" is not supported`,
+		"/creds.yaml":    "sources.staging: credentials are not supported in a remote manifest",
 		// optional only skips the include itself, not a file it includes
 		"/nested.yaml": "/gone.yaml",
 	}

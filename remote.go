@@ -246,6 +246,11 @@ func (m *Manifest) forEachSource(fn func(label string, source *Source)) {
 //   - hooks and commands (shell commands), unless allowed
 func (m *Manifest) checkRemoteManifest(origin manifestOrigin, dir string, allowCommands bool) error {
 	var errs []string
+	for _, name := range sortedSourceNames(m.Sources) {
+		if m.Sources[name].HTTP.HasCredentials() {
+			errs = append(errs, fmt.Sprintf("sources.%s: credentials are not supported in a remote manifest (declare the source in a local manifest and refer to it with source.http.from)", name))
+		}
+	}
 	m.forEachSource(func(label string, source *Source) {
 		switch {
 		case source.Path == "":

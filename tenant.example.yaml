@@ -153,6 +153,16 @@ certificateRevocationLists:
       path: ./certificates/revoked.csv
       optional: true
 
+# Named sources: a file server (e.g. Artifactory, Nexus or a staging server)
+# declared once, which entries download from with source.http.from. The
+# credentials are only sent to the scheme, host and port of the baseUrl.
+# sources:
+#   staging:
+#     http:
+#       baseUrl: https://artifacts.example.com/c8y/
+#       username: ${RESOURCE_USER}
+#       passwordFrom: {env: RESOURCE_PASSWORD}
+
 # Subscribe microservices to the target tenant (idempotent)
 microservices:
   - name: advanced-software-mgmt
@@ -169,6 +179,12 @@ microservices:
     source:
       path: ./build/my-microservice.zip
       optional: true # skip instead of failing when the file does not exist
+
+  # A file from an http(s) server, with the credentials of a named source
+  # (see sources below)
+  # - name: my-service
+  #   source:
+  #     http: {from: staging, path: my-service/1.4.0/my-service-1.4.0.zip}
 
 # Upload UI extensions (plugin packages) into the tenant running the sync. A
 # version is only uploaded when it is not on the extension yet (the version

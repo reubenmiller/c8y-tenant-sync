@@ -37,6 +37,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
   - **Custom types**: any extension, with a `versionPattern` regex for custom naming schemes
 - ⚙️ **Configuration repository sync**: upload configuration files with type and device type filters
 - 🐙 **GitHub sources**: point any entry at a GitHub repository: assets are pulled from releases (`latest`, a specific tag, or `all`), with the release tag as the version fallback; `linkOnly` mode references download URLs without re-hosting binaries (the default for firmware)
+- 🌐 **HTTP sources**: download files from any http(s) server, such as Artifactory, Nexus or a staging server, with basic authentication from a named source which is declared once and shared by every entry; credentials never follow a redirect to another host
 - 📦 **Cloudsmith sources**: pull packages from Cloudsmith repositories, such as the public thin-edge.io repositories (`thinedge/tedge-release`, `thinedge/tedge-main`, `thinedge/community`), with the name, version, architecture and software type taken from the package metadata; versions are installed by the device's package manager, or link or upload the package
 - 🧩 **Device profiles**: declare firmware/software/configuration bundles; binary URLs are resolved from the tenant automatically
 - 🎛️ **Tenant options & feature toggles**: set options, enable/disable features, subscribe/unsubscribe microservices and web applications, upload UI extensions and install them into web applications
@@ -289,6 +290,7 @@ Fields which hold secrets can reference their value instead of containing it:
 |-------|------------|------------|
 | `tenantOptions[].valueFrom` | `value` | `env`, `generate` (and `application`, `device`) |
 | `users[].passwordFrom` | `password` | `env`, `generate` |
+| `sources.<name>.http.passwordFrom` | `sources.<name>.http.password` | `env`, `generate` |
 | `tenants[].adminPasswordFrom` | `adminPass` | `env`, `generate` |
 | `github.tokenFrom` (any GitHub source) | `github.token` | `env`, `generate` |
 | `loginOptions.sso.clientSecretFrom` | `loginOptions.sso.clientSecret` | `env` (the provider issues the secret, so `generate` is refused) |
@@ -536,7 +538,7 @@ tenantOptions:
 Rules:
 
 - **Includes**: relative include paths in a remote manifest are resolved against its URL (`base/common.yaml` next to `https://example.com/repo/tenant.yaml` is `https://example.com/repo/base/common.yaml`). A remote manifest can't include local files or glob patterns. `optional: true` skips an include which returns HTTP 404.
-- **Sources**: a remote manifest has no local directory, so `source.path` is an error. Use `url`, `github` or `cloudsmith` sources, or publish a [bundle](#bundles), which carries its files.
+- **Sources**: a remote manifest has no local directory, so `source.path` is an error. Use `url`, `github`, `http` or `cloudsmith` sources, or publish a [bundle](#bundles), which carries its files. A remote manifest can't declare [named sources](#http-sources) with credentials, but its entries can use one which a local manifest declares (`http.from`).
 - **Hooks and commands**: hooks and `commands` run shell commands on your machine, so they are errors in a remote manifest unless `--allow-remote-commands` is set. They then run from the directory of the main manifest, or the current directory when the main manifest is a URL.
 - **Same pipeline**: remote manifests are decrypted with sops and expanded like local files, so `${VAR}` references are filled from your environment. Only apply manifests from sources you trust, and pin a tag or commit in the URL so the content can't change between runs.
 - **Secrets file**: when the main manifest is a URL, the default secrets file is in the current directory and named after the URL (`.../prod.yaml` → `prod.secrets.yaml`). Use `--secrets-file` to pick another file.
@@ -614,7 +616,7 @@ Rules:
 
 ### Sources
 
-Every repository entry (`software`, `firmware`, `configuration`) takes a `source` with exactly one of:
+Every repository entry (`software`, `firmware`, `configuration`), and every microservice, web application and extension, takes a `source` with exactly one of:
 
 ```yaml
 source:
@@ -647,11 +649,58 @@ source:
 
 ```yaml
 source:
-  # 4. Cloudsmith repository (see "Cloudsmith packages" below)
+  # 4. A file from an http(s) server, downloaded and uploaded (see "HTTP sources" below)
+  http:
+    from: staging                                # a named source under sources
+    path: my-service/1.4.0/my-service-1.4.0.zip  # relative to its baseUrl
+```
+
+```yaml
+source:
+  # 5. Cloudsmith repository (see "Cloudsmith packages" below)
   cloudsmith:
     repo: thinedge/tedge-release   # or https://broadcasts.cloudsmith.com/thinedge/tedge-release
     packages: [tedge, tedge-agent] # names or glob patterns
 ```
+
+#### HTTP sources
+
+An `http` source downloads a single file from any http(s) server, such as Artifactory, Nexus or a staging server, and uploads it like a local file. The server and its credentials are declared once under `sources`, and every entry refers to it by name:
+
+```yaml
+sources:
+  staging:
+    http:
+      baseUrl: https://artifacts.example.com/c8y/
+      username: ${RESOURCE_USER}
+      passwordFrom: {env: RESOURCE_PASSWORD}
+
+microservices:
+  - name: my-service
+    source:
+      http: {from: staging, path: my-service/1.4.0/my-service-1.4.0.zip}
+
+extensions:
+  - name: my-widget-plugin
+    source:
+      http: {from: staging, path: plugins/my-widget-plugin.zip, version: 2.1.0}
+```
+
+| Field | Description |
+|-------|-------------|
+| `from` | Name of a source under `sources`, whose `baseUrl` and credentials are used |
+| `path` | Path of the file, relative to the `baseUrl` of the source (required with `from`) |
+| `url` | Full URL of a file which needs no credentials, instead of `from` and `path` |
+| `version` | Version of the file when its filename has none |
+
+A named source has a `baseUrl` and optionally a `username` with a `password` or `passwordFrom` (see [Secret references](#secret-references)) for basic authentication.
+
+- **Exact paths.** The source names one file. There is no folder listing, so a new release means a new `path`, which is reviewed like any other change.
+- **Versions.** The version comes from the filename (`my-service-1.4.0.zip`), as for local files. `version` covers URLs without one; a version in the filename takes precedence.
+- **Credentials stay on the server.** The credentials are only sent while redirects keep the scheme, host and port of the first URL. Once a redirect leaves it (for example to a CDN or object storage), they are not sent again. A `url` source never sends credentials, and URLs with credentials in them (`https://user:pass@...`) are refused.
+- **Shared across files.** A named source can be declared in an included base file and used by the entries of every environment. A source in a later file replaces the source of the same name of an earlier one. An entry whose `from` names no source fails validation.
+- **Dry runs.** With `--dry` nothing is downloaded, and the version is read from the filename. A file which returns HTTP 404 counts as missing, so `optional: true` skips the entry.
+- **Masked.** The password is masked in the output, like all secrets.
 
 #### Cloudsmith packages
 
@@ -1085,7 +1134,7 @@ To change such subscriptions, run `c8y tenant-sync` from the owner tenant with a
 With a `source`, the microservice is also created when missing (`contextPath` defaults to the name, `key` to `<name>-application-key`) and its binary (a single zip) uploaded. The source is listed without downloading first, and the binary is uploaded when:
 
 - the microservice is new, or has no binary yet (for example after a failed upload),
-- the source version differs from the `manifest.version` of the microservice. The version comes from the filename (`my-microservice-1.2.0.zip`) or the GitHub release tag, so a scheduled run picks up new releases,
+- the source version differs from the `manifest.version` of the microservice. The version comes from the filename (`my-microservice-1.2.0.zip`), the GitHub release tag or the `version` of an [http source](#http-sources), so a scheduled run picks up new releases,
 - or `--force` is given. Without a version in the source, an existing binary is only replaced with `--force`.
 
 The source is downloaded before the microservice is created, so a failed download does not leave a microservice without a binary behind.

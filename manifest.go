@@ -70,6 +70,10 @@ type Manifest struct {
 	Commands       []CommandGroupSpec  `yaml:"commands" json:"commands,omitempty" jsonschema:"description=Named groups of shell commands run as the last section; actions within a group run in sequence and groups run concurrently"`
 	Hooks          HooksSpec           `yaml:"hooks" json:"hooks,omitempty" jsonschema:"description=Commands executed before and after the sync and around individual sections (e.g. go-c8y-cli calls)"`
 
+	// Sources are named sources which entries refer to with
+	// source.http.from
+	Sources map[string]NamedSourceSpec `yaml:"sources" json:"sources,omitempty" jsonschema:"description=Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"`
+
 	// IncludedFiles are the files merged via include, relative to the
 	// manifest directory where possible (set by LoadManifestWith)
 	IncludedFiles []string `yaml:"-" json:"-"`
@@ -941,8 +945,8 @@ func (u UserSpec) CreatesMissing() bool {
 	return !u.Absent() && u.MissingAction() == UserIfMissingCreate
 }
 
-// Source describes where artifacts come from. Exactly one of Path, URL or
-// GitHub should be set.
+// Source describes where artifacts come from. Exactly one of Path, URL,
+// GitHub, HTTP or Cloudsmith should be set.
 type Source struct {
 	// Path is a local file or directory. Directories are searched recursively
 	// using Patterns.
@@ -954,6 +958,10 @@ type Source struct {
 
 	// GitHub pulls release assets from a GitHub repository.
 	GitHub *GitHubSource `yaml:"github" json:"github,omitempty" jsonschema:"description=Pull release assets from a GitHub repository"`
+
+	// HTTP downloads a file from an http(s) server, optionally with the
+	// credentials of a named source
+	HTTP *HTTPSource `yaml:"http" json:"http,omitempty" jsonschema:"description=Download a single file from an http(s) server: a path on a named source (from) whose credentials are sent or a full url without credentials. The version comes from the filename or the version field"`
 
 	// Cloudsmith pulls packages from a Cloudsmith repository.
 	Cloudsmith *CloudsmithSource `yaml:"cloudsmith" json:"cloudsmith,omitempty" jsonschema:"description=Pull packages from a Cloudsmith repository (e.g. the public thin-edge.io repositories); the name and version and architecture come from the package metadata"`
@@ -982,7 +990,7 @@ func (s Source) withLinkOnlyDefault(defaultValue bool) Source {
 }
 
 func (s *Source) IsSet() bool {
-	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.Cloudsmith != nil)
+	return s != nil && (s.Path != "" || s.URL != "" || s.GitHub != nil || s.HTTP != nil || s.Cloudsmith != nil)
 }
 
 func (s *Source) Validate() error {
@@ -996,14 +1004,22 @@ func (s *Source) Validate() error {
 	if s.GitHub != nil {
 		count++
 	}
+	if s.HTTP != nil {
+		count++
+	}
 	if s.Cloudsmith != nil {
 		count++
 	}
 	if count == 0 {
-		return fmt.Errorf("source requires one of: path, url, github, cloudsmith")
+		return fmt.Errorf("source requires one of: path, url, github, http, cloudsmith")
 	}
 	if count > 1 {
-		return fmt.Errorf("source fields path, url, github and cloudsmith are mutually exclusive")
+		return fmt.Errorf("source fields path, url, github, http and cloudsmith are mutually exclusive")
+	}
+	if s.HTTP != nil {
+		if err := s.HTTP.validate(); err != nil {
+			return err
+		}
 	}
 	if s.Cloudsmith != nil {
 		if err := s.Cloudsmith.validate(); err != nil {
@@ -1798,6 +1814,12 @@ func loadManifests(paths []string, opts LoadOptions) (*Manifest, *manifestLoader
 		}
 		return nil, nil, err
 	}
+	if err := manifest.validateSourceRefs(); err != nil {
+		for _, dir := range loader.tempDirs {
+			_ = os.RemoveAll(dir)
+		}
+		return nil, nil, err
+	}
 	manifest.IncludedFiles = loader.files
 	manifest.tempDirs = loader.tempDirs
 	return manifest, loader, nil
@@ -1822,6 +1844,7 @@ func (m *Manifest) Validate() error {
 	}
 
 	errs = append(errs, validateChildTenants(m.Tenants)...)
+	errs = append(errs, validateNamedSources(m.Sources)...)
 
 	if m.CertificateAuthority != nil && m.CertificateAuthority.Enabled == nil {
 		errs = append(errs, "certificateAuthority.enabled is required")

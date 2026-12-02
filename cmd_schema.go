@@ -69,7 +69,7 @@ func (ConfigurationSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
 // mirroring Source.Validate
 func (Source) JSONSchemaExtend(schema *jsonschema.Schema) {
 	// Exactly one of the source kinds
-	kinds := []string{"path", "url", "github", "cloudsmith"}
+	kinds := []string{"path", "url", "github", "http", "cloudsmith"}
 	schema.OneOf = nil
 	for _, kind := range kinds {
 		var others []*jsonschema.Schema

@@ -351,13 +351,20 @@ type pendingExtension struct {
 // listed are kept. Only an application owned by the tenant running the sync
 // can be changed, so the work happens once per run.
 func (s *Syncer) syncApplicationExtensions(ctx context.Context, spec ApplicationSpec) {
-	if s.appExtensionsDone[spec.Name] {
+	s.syncOwnedApplicationExtensions(ctx, spec, "", spec.Name)
+}
+
+// syncOwnedApplicationExtensions installs the extensions into the web
+// application owned by the owner tenant (the tenant running the sync when
+// empty), once per doneKey
+func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec ApplicationSpec, owner, doneKey string) {
+	if s.appExtensionsDone[doneKey] {
 		return
 	}
 	if s.appExtensionsDone == nil {
 		s.appExtensionsDone = map[string]bool{}
 	}
-	s.appExtensionsDone[spec.Name] = true
+	s.appExtensionsDone[doneKey] = true
 
 	item := func(ext ApplicationExtensionSpec) string { return spec.Name + "/" + ext.Name }
 
@@ -378,9 +385,15 @@ func (s *Syncer) syncApplicationExtensions(ctx context.Context, spec Application
 		}
 	}
 
-	owner := s.baseTenant(ctx)
+	if owner == "" {
+		owner = s.baseTenant(ctx)
+	}
 	if owner == "" {
 		failAll("lookup", fmt.Errorf("could not read the tenant running the sync"))
+		return
+	}
+	if owner == ManagementTenant {
+		failAll("", errManagementOwned(spec.Name))
 		return
 	}
 	own, _, err := s.hostedApplicationsByName(ctx, spec.Name, owner)

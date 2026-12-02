@@ -1104,7 +1104,34 @@ On each run:
 
 Uploading a new archive replaces the application binary only. The extensions installed into the application (through the Administration application or the `extensions` of the entry) are stored in the application `config` and are kept.
 
-The source must resolve to exactly one zip file; narrow it down with `github.assets` and `github.tags` (the repository publishes several release lines, such as `v1023.*` and `v1025.*`). The copy is owned by the tenant running the sync, so with a [targets section](#target-tenants) it is created once in that tenant and only the subscription is applied to the target tenants.
+The source must resolve to exactly one zip file; narrow it down with `github.assets` and `github.tags` (the repository publishes several release lines, such as `v1023.*` and `v1025.*`). By default the copy is owned by the tenant running the sync, so with a [targets section](#target-tenants) it is created once in that tenant and only the subscription is applied to the target tenants.
+
+Set `owner: target` to give each target tenant its own copy instead. The copy is then created, upgraded and subscribed inside each target tenant, with the credentials of the target, and the `extensions` of the entry are installed into each copy. Each target can then change its copy (for example install more plugins in the Administration application) without affecting the other targets:
+
+```yaml
+targets:
+  tenants: [t12345]
+
+applications:
+  - name: devicemanagement
+    owner: target                  # a copy in each target tenant
+    source:
+      github:
+        repo: Cumulocity-IoT/devicemanagement
+        tags: ["v1025.*"]
+        includePrereleases: true
+        assets: ["devicemanagement-*.zip"]
+    keepBinaries: 3
+    extensions:                    # e.g. shared by the management tenant
+      - deployment-manager-ui
+      - deployment-strategy-ui
+```
+
+The `management` tenant owns the built-in applications which every tenant uses. An entry which would upload a binary into, or install extensions into, a web application owned by `management` fails instead, and suggests `owner: target`:
+
+```
+  ✗ [applications] devicemanagement (failed): the web application "devicemanagement" would be owned by the management tenant, which owns the built-in applications used by every tenant of the platform: set owner: target to give each target tenant its own copy instead
+```
 
 #### UI extensions
 
@@ -1172,7 +1199,7 @@ applications:
   ```
 
 - The extensions are stored in the application `config`, which only the owner of the application can change. The application must therefore be owned by the tenant running the sync: give a built-in application such as `devicemanagement` a `source` to replace it with a tenant-owned copy. Without a source, the entry fails when the tenant owns no web application of that name.
-- The extensions are installed once per run in the tenant running the sync, also with a [targets section](#target-tenants).
+- The extensions are installed once per run in the tenant running the sync, also with a [targets section](#target-tenants). With `owner: target` they are installed into the copy of each target tenant instead.
 
 ### Device groups
 
@@ -1790,6 +1817,12 @@ c8y tenant-sync run -f tenant.yaml --target t12345 --target child.example.com
 c8y tenant-sync run -f tenant.yaml --target-selector "domain=*.iot.example.com" --include-current
 ```
 
+The same manifest can also be run from inside one of its target tenants. A `targets` entry which is the tenant of the session (by ID or domain) is applied as the current tenant, with the session's credentials, since a tenant can only look up its child tenants. To apply a manifest to the session's tenant only, whatever its targets section selects, use `--ignore-targets`:
+
+```bash
+c8y tenant-sync run -f tenant.yaml --ignore-targets
+```
+
 Application subscriptions and feature toggles are managed directly from the parent (their APIs address the target tenant by ID). Everything else (tenant options, software/firmware/configuration repositories, device profiles, hooks) runs *inside* each target tenant and therefore needs per-tenant credentials, configured via `targets.credentials`:
 
 ```yaml
@@ -1806,7 +1839,7 @@ targets:
 - **`serviceUser`** (default) uses the [microservice service user](https://goc8ycli.netlify.app/docs/tutorials/microservice-serviceuser/) pattern: a placeholder `MICROSERVICE` application (no binary, no deployment) is created in the current tenant, subscribed to every target tenant, and its per-tenant service users are fetched via the application bootstrap user. Service users for freshly subscribed tenants can take a few seconds to appear; the tool retries briefly. The service users only exist for the run:
   - **Temporary application (default).** Without `application`, every run creates its own application with a unique 22-character name (`tenant-sync-<time>-<random>`, so concurrent runs don't clash) and deletes it when the targets are done, also when a section fails or the run is interrupted with Ctrl+C. Deleting the application unsubscribes every target tenant, which removes the service users and so their credentials. If a run is killed before it can clean up, a later run removes temporary applications older than 24 hours.
   - **Named application.** With `application: <name>` (microservice names must be under 23 characters) the application is created if missing and kept, but unsubscribed from the targets after the run, which removes the service users. Set `keepSubscriptions: true` to keep the subscriptions (and the service users) between runs, as earlier versions did: runs then skip subscribing again, but the service users stay valid in every target tenant.
-  - **Roles.** The service users only get the roles of the sections the manifest declares (and `--only` selects), plus read access to the tenant, applications and inventory for lookups. A manifest which only sets tenant options gets no user management or inventory admin roles. `features`, `microservices`, `extensions`, `applications` and `tenants` run with the credentials of the current tenant and need no service user roles. `commands` and hooks run with the service user's credentials and may call any API, so a run with them, or with `keepSubscriptions` (where different manifests would otherwise change the application's roles back and forth), gets the roles of all sections. Add roles which commands or hooks need beyond those with `roles`, e.g. `ROLE_ALARM_ADMIN`.
+  - **Roles.** The service users only get the roles of the sections the manifest declares (and `--only` selects), plus read access to the tenant, applications and inventory for lookups. A manifest which only sets tenant options gets no user management or inventory admin roles. `features`, `microservices`, `extensions` and `tenants` run with the credentials of the current tenant and need no service user roles. `applications` also runs with them, except the entries with `owner: target`, which need application management and tenant management (to subscribe the copy) in the target tenant, so only a manifest with such an entry requests those roles. `commands` and hooks run with the service user's credentials and may call any API, so a run with them, or with `keepSubscriptions` (where different manifests would otherwise change the application's roles back and forth), gets the roles of all sections. Add roles which commands or hooks need beyond those with `roles`, e.g. `ROLE_ALARM_ADMIN`.
   - **Existing subscriptions.** A tenant's service user gets its roles when the tenant is subscribed. When the service user of a target has other roles than the run needs (e.g. the tenant was subscribed by an older version, or by a run with another manifest), the tool subscribes the named application to that tenant again, which creates a new service user with the current roles.
   - **Upgrading.** Earlier versions kept an application named `tenant-sync` subscribed to every target. A run without `application` no longer uses it: delete it (for example with `c8y microservices delete --id tenant-sync --unsubscribeAll`) to remove its service users, or set `application: tenant-sync` to keep using it.
 - **`sessions`** reads [go-c8y-cli session files](https://goc8ycli.netlify.app/docs/gettingstarted/#sessions) and matches them to each target by tenant ID and then by domain. Encrypted sessions are not supported: the run fails with a clear error listing tenants without a matching session.

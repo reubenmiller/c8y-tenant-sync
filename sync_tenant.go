@@ -228,19 +228,37 @@ func (s *Syncer) SyncMicroservices(ctx context.Context, specs []MicroserviceSpec
 // the source, subscribes the applications to the target tenant (or
 // unsubscribes them when subscribed: false) and installs their extensions
 func (s *Syncer) SyncApplications(ctx context.Context, specs []ApplicationSpec) error {
-	entries := make([]appEntry, 0, len(specs))
+	return s.SyncApplicationsIn(ctx, ctx, specs)
+}
+
+// SyncApplicationsIn is SyncApplications for one target tenant: ctx carries
+// the credentials of the target tenant (used for the applications with
+// owner: target) and baseCtx those of the tenant running the sync.
+func (s *Syncer) SyncApplicationsIn(ctx, baseCtx context.Context, specs []ApplicationSpec) error {
+	var shared, targetOwned []ApplicationSpec
 	for _, spec := range specs {
-		entries = append(entries, applicationEntry(spec))
-	}
-	if err := s.syncSubscriptions(ctx, entries); err != nil {
-		return err
-	}
-	for _, spec := range specs {
-		if len(spec.Extensions) > 0 {
-			s.syncApplicationExtensions(ctx, spec)
+		// An unsubscription is done from the tenant running the sync, as
+		// for any other application
+		if spec.TargetOwned() && spec.IsSubscribed() {
+			targetOwned = append(targetOwned, spec)
+		} else {
+			shared = append(shared, spec)
 		}
 	}
-	return nil
+
+	entries := make([]appEntry, 0, len(shared))
+	for _, spec := range shared {
+		entries = append(entries, applicationEntry(spec))
+	}
+	if err := s.syncSubscriptions(baseCtx, entries); err != nil {
+		return err
+	}
+	for _, spec := range shared {
+		if len(spec.Extensions) > 0 {
+			s.syncApplicationExtensions(baseCtx, spec)
+		}
+	}
+	return s.syncTargetOwnedApplications(ctx, targetOwned)
 }
 
 // syncSubscriptions ensures the applications exist (creating and uploading
@@ -362,7 +380,11 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 // tenant. A missing application or subscription both count as the desired
 // state being reached.
 func (s *Syncer) unsubscribeApplication(ctx context.Context, entry appEntry, tenantID, owner string) {
-	result := s.Client.Applications.Unsubscribe(ctx, tenantID, s.Client.Applications.ByName(entry.name, entry.appType))
+	preferred := owner
+	if preferred == "" {
+		preferred = s.baseTenant(ctx)
+	}
+	result := s.Client.Applications.Unsubscribe(ctx, tenantID, s.applicationRef(ctx, entry.name, entry.appType, preferred))
 	if result.Err != nil {
 		if detail, skip := s.foreignOwnerSkip(ctx, result.Err, owner, tenantID, "unsubscribe"); skip {
 			s.record(entry.section, entry.name, ActionSkipped, detail, nil)
@@ -405,7 +427,10 @@ func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string,
 		return selfLink, true
 	}
 
-	app := s.Client.Applications.Get(ctx, s.Client.Applications.ByName(entry.name, entry.appType))
+	// Prefer the application owned by the tenant running the sync: another
+	// tenant may publish an application of the same name, which this tenant
+	// can't subscribe to other tenants
+	app := s.Client.Applications.Get(ctx, s.applicationRef(ctx, entry.name, entry.appType, s.baseTenant(ctx)))
 	if app.Err == nil {
 		if s.appOwners == nil {
 			s.appOwners = map[string]string{}

@@ -37,11 +37,13 @@ var sectionServiceUserRoles = map[string][]string{
 	SectionCertificateRevocations: {"ROLE_TENANT_MANAGEMENT_ADMIN"},
 	SectionMicroservices:          nil, // base credentials
 	SectionExtensions:             nil, // base credentials
-	SectionApplications:           nil, // base credentials
-	SectionDeviceGroups:           {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
-	SectionSmartGroups:            {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
-	SectionGlobalRoles:            {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
-	SectionInventoryRoles:         {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
+	// Applications with owner: target are created, uploaded, subscribed
+	// and get their extensions installed inside each target tenant
+	SectionApplications:   {"ROLE_APPLICATION_MANAGEMENT_READ", "ROLE_APPLICATION_MANAGEMENT_ADMIN", "ROLE_TENANT_MANAGEMENT_READ", "ROLE_TENANT_MANAGEMENT_ADMIN"},
+	SectionDeviceGroups:   {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
+	SectionSmartGroups:    {"ROLE_INVENTORY_READ", "ROLE_INVENTORY_ADMIN", "ROLE_INVENTORY_CREATE"},
+	SectionGlobalRoles:    {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
+	SectionInventoryRoles: {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN"},
 	// Users are also assigned inventory roles on device groups
 	SectionUsers: {"ROLE_USER_MANAGEMENT_READ", "ROLE_USER_MANAGEMENT_ADMIN", "ROLE_INVENTORY_READ"},
 	// The login options API accepts ROLE_TENANT_MANAGEMENT_ADMIN (as well as

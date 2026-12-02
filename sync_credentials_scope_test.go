@@ -43,6 +43,16 @@ func TestServiceUserRolesFor(t *testing.T) {
 		assert.NotContains(t, roles, "ROLE_OPTION_MANAGEMENT_ADMIN")
 	})
 
+	t.Run("only applications owned by the target need roles", func(t *testing.T) {
+		synced := &Manifest{Applications: []ApplicationSpec{{Name: "cockpit"}}}
+		assert.ElementsMatch(t, common, serviceUserRolesFor(synced, nil, nil), "subscribed from the parent")
+
+		owned := &Manifest{Applications: []ApplicationSpec{{Name: "cockpit"}, {Name: "devicemanagement", Owner: ApplicationOwnerTarget}}}
+		roles := serviceUserRolesFor(owned, nil, nil)
+		assert.Contains(t, roles, "ROLE_APPLICATION_MANAGEMENT_ADMIN")
+		assert.Contains(t, roles, "ROLE_TENANT_MANAGEMENT_ADMIN")
+	})
+
 	t.Run("an empty manifest needs only the lookups", func(t *testing.T) {
 		assert.ElementsMatch(t, common, serviceUserRolesFor(&Manifest{}, nil, nil))
 	})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,21 +30,24 @@ var sectionDeclared = map[string]func(m *Manifest) bool{
 	SectionCertificateRevocations: func(m *Manifest) bool { return len(m.CertificateRevocationLists) > 0 },
 	SectionMicroservices:          func(m *Manifest) bool { return len(m.Microservices) > 0 },
 	SectionExtensions:             func(m *Manifest) bool { return len(m.Extensions) > 0 },
-	SectionApplications:           func(m *Manifest) bool { return len(m.Applications) > 0 },
-	SectionDeviceGroups:           func(m *Manifest) bool { return len(m.DeviceGroups) > 0 },
-	SectionSmartGroups:            func(m *Manifest) bool { return len(m.SmartGroups) > 0 },
-	SectionGlobalRoles:            func(m *Manifest) bool { return len(m.GlobalRoles) > 0 },
-	SectionInventoryRoles:         func(m *Manifest) bool { return len(m.InventoryRoles) > 0 },
-	SectionUsers:                  func(m *Manifest) bool { return len(m.Users) > 0 },
-	SectionLoginOptions:           func(m *Manifest) bool { return m.LoginOptions != nil },
-	SectionSoftware:               func(m *Manifest) bool { return len(m.Software) > 0 },
-	SectionFirmware:               func(m *Manifest) bool { return len(m.Firmware) > 0 },
-	SectionConfiguration:          func(m *Manifest) bool { return len(m.Configuration) > 0 },
-	SectionSmartRest:              func(m *Manifest) bool { return len(m.SmartRestTemplates) > 0 },
-	SectionDigitalTwin:            func(m *Manifest) bool { return m.DigitalTwin != nil },
-	SectionSmartFunctions:         func(m *Manifest) bool { return len(m.SmartFunctions) > 0 },
-	SectionDeviceProfiles:         func(m *Manifest) bool { return len(m.DeviceProfiles) > 0 },
-	SectionCommands:               func(m *Manifest) bool { return len(m.Commands) > 0 },
+	// Only applications with owner: target are managed inside the targets
+	SectionApplications: func(m *Manifest) bool {
+		return slices.ContainsFunc(m.Applications, ApplicationSpec.TargetOwned)
+	},
+	SectionDeviceGroups:   func(m *Manifest) bool { return len(m.DeviceGroups) > 0 },
+	SectionSmartGroups:    func(m *Manifest) bool { return len(m.SmartGroups) > 0 },
+	SectionGlobalRoles:    func(m *Manifest) bool { return len(m.GlobalRoles) > 0 },
+	SectionInventoryRoles: func(m *Manifest) bool { return len(m.InventoryRoles) > 0 },
+	SectionUsers:          func(m *Manifest) bool { return len(m.Users) > 0 },
+	SectionLoginOptions:   func(m *Manifest) bool { return m.LoginOptions != nil },
+	SectionSoftware:       func(m *Manifest) bool { return len(m.Software) > 0 },
+	SectionFirmware:       func(m *Manifest) bool { return len(m.Firmware) > 0 },
+	SectionConfiguration:  func(m *Manifest) bool { return len(m.Configuration) > 0 },
+	SectionSmartRest:      func(m *Manifest) bool { return len(m.SmartRestTemplates) > 0 },
+	SectionDigitalTwin:    func(m *Manifest) bool { return m.DigitalTwin != nil },
+	SectionSmartFunctions: func(m *Manifest) bool { return len(m.SmartFunctions) > 0 },
+	SectionDeviceProfiles: func(m *Manifest) bool { return len(m.DeviceProfiles) > 0 },
+	SectionCommands:       func(m *Manifest) bool { return len(m.Commands) > 0 },
 }
 
 // manifestRunsShellCommands reports whether a target runs commands or hooks.

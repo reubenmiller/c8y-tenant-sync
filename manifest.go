@@ -74,6 +74,10 @@ type Manifest struct {
 	// source.http.from
 	Sources map[string]NamedSourceSpec `yaml:"sources" json:"sources,omitempty" jsonschema:"description=Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"`
 
+	// Requests configures the retries and the timeout of the HTTP requests
+	// (overridden by --retries and --timeout)
+	Requests *RequestsSpec `yaml:"requests" json:"requests,omitempty" jsonschema:"description=Retries and timeout of the HTTP requests of a run: downloads and platform requests (the --retries and --timeout flags override them). The requests section of a later file replaces the one of an earlier file"`
+
 	// IncludedFiles are the files merged via include, relative to the
 	// manifest directory where possible (set by LoadManifestWith)
 	IncludedFiles []string `yaml:"-" json:"-"`
@@ -1896,6 +1900,7 @@ func (m *Manifest) Validate() error {
 
 	errs = append(errs, validateChildTenants(m.Tenants)...)
 	errs = append(errs, validateNamedSources(m.Sources)...)
+	errs = append(errs, validateRequests(m.Requests)...)
 
 	if m.CertificateAuthority != nil && m.CertificateAuthority.Enabled == nil {
 		errs = append(errs, "certificateAuthority.enabled is required")

@@ -1731,6 +1731,25 @@
       ],
       "description": "Kubernetes quantity above zero, such as 500m, 2 or 4Gi"
     },
+    "RequestsSpec": {
+      "properties": {
+        "retries": {
+          "type": "integer",
+          "maximum": 10,
+          "minimum": 0,
+          "description": "How often a failed request is retried (default 3; 0 turns retries off): downloads and idempotent platform requests (GET, PUT, DELETE) on connection errors and HTTP 408, 429 and 5xx responses, waiting as long as a Retry-After header asks. Interrupted downloads resume where they stopped when the server supports it"
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Time limit of a single request including the transfer of its body (Go duration; default: no limit for platform requests and 30m for downloads). A request which runs out of time is retried like a failed one",
+          "examples": [
+            "10m"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "RetentionRuleSpec": {
       "properties": {
         "dataType": {
@@ -3181,6 +3200,10 @@
       },
       "type": "object",
       "description": "Named sources which entries download from with source.http.from: the base URL and the credentials of a file server (e.g. Artifactory or Nexus) declared once. A source of a later file replaces the source of the same name of an earlier one"
+    },
+    "requests": {
+      "$ref": "#/$defs/RequestsSpec",
+      "description": "Retries and timeout of the HTTP requests of a run: downloads and platform requests (the --retries and --timeout flags override them). The requests section of a later file replaces the one of an earlier file"
     },
     "sops": {
       "type": "object",

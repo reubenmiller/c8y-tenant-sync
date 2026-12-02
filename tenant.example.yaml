@@ -163,6 +163,15 @@ certificateRevocationLists:
 #       username: ${RESOURCE_USER}
 #       passwordFrom: {env: RESOURCE_PASSWORD}
 
+# Retries and timeout of the HTTP requests (downloads and platform
+# requests). Failed downloads and idempotent platform requests are retried
+# on connection errors and 408, 429 and 5xx responses; interrupted downloads
+# resume where they stopped. The --retries and --timeout flags win.
+# requests:
+#   retries: 5      # 0-10 (default 3); 0 turns retries off
+#   timeout: 10m    # limit of a single request (default: none for platform
+#                   # requests, 30m for downloads)
+
 # Subscribe microservices to the target tenant (idempotent)
 microservices:
   - name: advanced-software-mgmt

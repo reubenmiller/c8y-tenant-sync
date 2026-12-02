@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api"
@@ -93,7 +95,7 @@ current directory.`,
 	flags.StringVar(&opts.targetSelector, "target-selector", "", "Apply to tenants matching criteria, e.g. domain=*.example.com,company=ACME (overrides the manifest targets section)")
 	flags.BoolVar(&opts.includeCurrent, "include-current", false, "Also include the current tenant when other target flags are used")
 	flags.BoolVar(&opts.ignoreTargets, "ignore-targets", false, "Ignore the manifest targets section and apply the manifest to the current tenant only (e.g. when running from inside a target tenant)")
-	flags.StringVar(&opts.credentialsMode, "credentials-mode", "", "How credentials for other tenants are obtained: "+CredentialsModeServiceUser+", "+CredentialsModeSessions+" or "+CredentialsModeTenantAdmin+" (overrides the manifest)")
+	flags.StringVar(&opts.credentialsMode, "credentials-mode", "", "How credentials for other tenants are obtained: "+CredentialsModeServiceUser+", "+CredentialsModeSessions+", "+CredentialsModeTenantAdmin+" or "+CredentialsModeAuto+" (overrides the manifest)")
 	flags.StringVar(&opts.secretsFile, "secrets-file", "", "File which stores the values of ${generate:NAME} references (default: <manifest>.secrets.yaml)")
 	flags.StringVar(&opts.secretsEncryption, "secrets-encryption", string(SecretsEncryptionAuto), "Encrypt the secrets file with sops: auto (when sops and a .sops.yaml are found), sops (required) or none")
 	flags.StringArrayVar(&opts.reports, "report", nil, "Write a report of the run to a file (.json or .md); repeatable. \""+ReportGitHub+"\" appends Markdown to $"+EnvGitHubStepSummary)
@@ -111,7 +113,7 @@ current directory.`,
 	_ = cmd.RegisterFlagCompletionFunc("secrets-file", completeManifestFiles)
 	_ = cmd.RegisterFlagCompletionFunc("report-format", cobra.FixedCompletions(ReportFormats, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("credentials-mode", cobra.FixedCompletions(
-		[]string{CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin}, cobra.ShellCompDirectiveNoFileComp))
+		[]string{CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin, CredentialsModeAuto}, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
@@ -234,7 +236,14 @@ func runSync(opts *runOptions, args []string) (err error) {
 	}
 	fmt.Println()
 
-	ctx := context.Background()
+	// Ctrl+C or SIGTERM cancels the run, so the credentials provisioned for
+	// other tenants are still dropped. A second signal exits immediately.
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	go func() {
+		<-ctx.Done()
+		stopSignals()
+	}()
 
 	var client *api.Client
 	if !dryRun {

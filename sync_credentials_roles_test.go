@@ -169,10 +169,12 @@ func TestServiceUserCredentialsWithCurrentRoles(t *testing.T) {
 	targets := serviceUserTargets()
 
 	var err error
+	var release releaseCredentials
 	captureStdio(t, func() {
-		err = s.resolveServiceUserCredentials(context.Background(), targets, &TargetsSpec{})
+		release, err = s.resolveServiceUserCredentials(context.Background(), targets, keptCredentials(), serviceUserRequiredRoles)
 	})
 	require.NoError(t, err)
+	assert.Nil(t, release, "kept subscriptions are not released")
 	require.NotNil(t, targets[0].Auth)
 	assert.Equal(t, "service_tenant-sync_t200_1", targets[0].Auth.Username, "the existing subscription is kept")
 	assert.Equal(t, "service_tenant-sync_t300_1", targets[1].Auth.Username, "a missing subscription is created")
@@ -191,10 +193,12 @@ func TestServiceUserCredentialsResubscribesOutdatedTenants(t *testing.T) {
 	targets := serviceUserTargets()
 
 	var err error
+	var release releaseCredentials
 	stdout, _ := captureStdio(t, func() {
-		err = s.resolveServiceUserCredentials(context.Background(), targets, &TargetsSpec{})
+		release, err = s.resolveServiceUserCredentials(context.Background(), targets, keptCredentials(), serviceUserRequiredRoles)
 	})
 	require.NoError(t, err)
+	assert.Nil(t, release, "kept subscriptions are not released")
 
 	update := f.Requests(http.MethodPut, "/application/applications/100")
 	require.Len(t, update, 1, "the required roles of the application are updated")
@@ -217,12 +221,20 @@ func TestServiceUserCredentialsUnreadableRolesAreNotResubscribed(t *testing.T) {
 	targets := serviceUserTargets()
 
 	var err error
+	var release releaseCredentials
 	captureStdio(t, func() {
-		err = s.resolveServiceUserCredentials(context.Background(), targets, &TargetsSpec{})
+		release, err = s.resolveServiceUserCredentials(context.Background(), targets, keptCredentials(), serviceUserRequiredRoles)
 	})
 	require.NoError(t, err)
+	assert.Nil(t, release, "kept subscriptions are not released")
 	assert.Empty(t, f.Requests(http.MethodDelete, "/tenant/tenants/t200/applications/100"))
 	assert.NotNil(t, targets[0].Auth)
+}
+
+// keptCredentials is the serviceUser configuration of earlier versions: a
+// named application which stays subscribed between runs
+func keptCredentials() *TargetsSpec {
+	return &TargetsSpec{Credentials: &TargetCredentials{Application: DefaultCredentialsApplication, KeepSubscriptions: true}}
 }
 
 func noServiceUserRetryDelay(t *testing.T) {

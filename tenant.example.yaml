@@ -40,8 +40,10 @@
 #     domain: "*.iot.example.com" # glob matched against the tenant domain
 #     company: ACME               # exact company name
 #   credentials:
-#     mode: serviceUser           # serviceUser (default) | sessions | tenantAdmin (admin credentials of the tenants section)
-#     application: tenant-sync    # placeholder microservice name (serviceUser mode)
+#     mode: serviceUser           # serviceUser (default) | sessions | tenantAdmin (admin credentials of the tenants section) | auto (tenantAdmin where known, else serviceUser)
+#     application: ""             # serviceUser mode: empty = temporary microservice (unique name), deleted after the run
+#     keepSubscriptions: false    # serviceUser mode, named application: keep its service users between runs
+#     roles: []                   # serviceUser mode: extra roles, e.g. for commands and hooks
 
 # Provision child tenants from a management or enterprise tenant (most tenants
 # can't create child tenants, so the example is commented out). Tenants are

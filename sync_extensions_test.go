@@ -477,3 +477,46 @@ func TestExtensionModulesFallBackToRemotes(t *testing.T) {
 	_, err = s.extensionModules(context.Background(), "missing", "1.0.0")
 	assert.ErrorContains(t, err, "read the cumulocity.json of missing@1.0.0")
 }
+
+// A new extension version uploaded with the latest tag upgrades the cloned
+// web application in the same run: the extension catalog is read again after
+// the upload, so the application step sees the new latest version
+func TestClonedApplicationFollowsLatestUploadedInTheSameRun(t *testing.T) {
+	widget := extension("77", "my-widget-plugin", "my-widget", "t123", extVersion("1.0.0", "latest"))
+	f := fakeExtensionTenant(t,
+		ownWebApp(map[string]any{"my-widget@1.0.0": []string{"my-widgetModule"}}),
+		widget,
+	)
+	// Like the platform, the uploaded version takes the latest tag over
+	f.Handle("POST /application/applications/77/versions", func(w http.ResponseWriter, r *http.Request) {
+		widget["applicationVersions"] = []map[string]any{extVersion("1.0.0"), extVersion("1.2.0", "latest")}
+		writeJSON(w, http.StatusCreated, extVersion("1.2.0", "latest"))
+	})
+	f.JSON("GET /apps/my-widget@1.2.0/cumulocity.json", http.StatusOK, map[string]any{
+		"exports": []map[string]any{{"name": "Module", "module": "my-widgetModule", "path": "./module.ts"}},
+	})
+	f.JSON("PUT /application/applications/77", http.StatusOK, map[string]any{"id": "77"})
+	f.JSON("PUT /application/applications/42", http.StatusOK, map[string]any{"id": "42"})
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncExtensions(context.Background(), []ExtensionSpec{
+		{Name: "my-widget-plugin", Source: Source{Path: widgetZip(t, "my-widget-plugin", "1.2.0")}},
+	}))
+	s.syncApplicationExtensions(context.Background(), ApplicationSpec{
+		Name:       "devicemanagement",
+		Extensions: AdditiveList([]ApplicationExtensionSpec{{Name: "my-widget-plugin"}}...),
+	})
+
+	ext := resultFor(t, s, SectionExtensions)
+	assert.Equal(t, ActionUpdated, ext.Action, ext.Err)
+	assert.Equal(t, "uploaded version 1.2.0 (my-widget-plugin-1.2.0.zip)", ext.Detail)
+
+	app := resultFor(t, s, SectionApplications)
+	assert.Equal(t, ActionUpdated, app.Action, app.Err)
+	assert.Equal(t, "version 1.0.0 -> 1.2.0", app.Detail)
+	puts := exactRequests(f, http.MethodPut, "/application/applications/42")
+	require.Len(t, puts, 1)
+	remotes := puts[0].Body["config"].(map[string]any)["remotes"].(map[string]any)
+	assert.Equal(t, []any{"my-widgetModule"}, remotes["my-widget@1.2.0"])
+	assert.NotContains(t, remotes, "my-widget@1.0.0")
+}

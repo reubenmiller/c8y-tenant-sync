@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +38,7 @@ type runOptions struct {
 	reportFormat      string
 	failOnChange      bool
 	githubSummary     bool
+	wait              string
 	// retries and timeout are nil unless the flags were given (the
 	// manifest's requests section applies otherwise)
 	retries *int
@@ -80,6 +82,7 @@ current directory.`,
 			example{"run tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
 			example{"run tenant.yaml --dry --fail-on-change", "Exit with an error when the tenant differs from the manifest (drift check)"},
 			example{"run tenant.yaml --retries 5 --timeout 10m", "Retry failed requests up to 5 times and give each request 10 minutes"},
+			example{"run tenant.yaml --wait deferred", "Wait until the uploaded microservices are ready, after the last section"},
 		),
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeManifestFileList,
@@ -116,6 +119,7 @@ current directory.`,
 	flags.BoolVar(&opts.githubSummary, "github-summary", true, "Inside GitHub Actions, append the Markdown report to $"+EnvGitHubStepSummary+" (no effect elsewhere)")
 	flags.BoolVar(&opts.failOnChange, "fail-on-change", false, "Exit with an error when any item was created, updated or planned (drift check)")
 	flags.BoolVar(&opts.allowRemoteCommands, "allow-remote-commands", false, "Run the hooks and commands of manifests fetched from a URL")
+	flags.StringVar(&opts.wait, "wait", "", "Wait until the microservices uploaded in the run are ready: "+strings.Join(WaitModes, ", ")+" (default for entries without wait.mode; default: none)")
 	flags.StringArrayVar(&opts.targets, "target", nil, "Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest targets section)")
 
 	_ = cmd.RegisterFlagCompletionFunc("manifest", completeManifestFileList)
@@ -124,6 +128,7 @@ current directory.`,
 	})
 	_ = cmd.RegisterFlagCompletionFunc("secrets-encryption", cobra.FixedCompletions(SecretsEncryptionModes, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("secrets-file", completeManifestFiles)
+	_ = cmd.RegisterFlagCompletionFunc("wait", cobra.FixedCompletions(WaitModes, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("report-format", cobra.FixedCompletions(ReportFormats, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("credentials-mode", cobra.FixedCompletions(
 		[]string{CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin, CredentialsModeAuto}, cobra.ShellCompDirectiveNoFileComp))
@@ -167,6 +172,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		return err
 	}
 	reportOutputs = withGitHubSummary(reportOutputs, opts.githubSummary)
+
+	waitMode := strings.ToLower(strings.TrimSpace(opts.wait))
+	if waitMode != "" && !slices.Contains(WaitModes, waitMode) {
+		return fmt.Errorf("invalid --wait %q: use %s", opts.wait, strings.Join(WaitModes, ", "))
+	}
 
 	encryption := SecretsEncryption(strings.ToLower(strings.TrimSpace(opts.secretsEncryption)))
 	switch encryption {
@@ -304,6 +314,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 		DryRun:       dryRun,
 		Force:        opts.force,
 		Concurrency:  opts.concurrency,
+		WaitMode:     waitMode,
 		Targets:      targets,
 		Secrets:      secrets,
 		Requests:     &requests,

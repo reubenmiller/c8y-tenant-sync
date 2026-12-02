@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -510,8 +511,22 @@ func mergeMicroservice(base, over MicroserviceSpec) MicroserviceSpec {
 	if over.KeepBinaries != 0 {
 		out.KeepBinaries = over.KeepBinaries
 	}
+	out.Wait = mergeMicroserviceWait(base.Wait, over.Wait)
 	out.Manifest = mergeMicroserviceManifest(base.Manifest, over.Manifest)
 	return out
+}
+
+// mergeMicroserviceWait merges the wait settings: the values over sets
+// replace those of base
+func mergeMicroserviceWait(base, over *MicroserviceWaitSpec) *MicroserviceWaitSpec {
+	if base == nil || over == nil {
+		return cmp.Or(over, base)
+	}
+	out := *base
+	out.Mode = cmp.Or(over.Mode, base.Mode)
+	out.Timeout = cmp.Or(over.Timeout, base.Timeout)
+	out.OnFailure = cmp.Or(over.OnFailure, base.OnFailure)
+	return &out
 }
 
 // mergeMicroserviceManifest merges manifest overrides: the values over sets

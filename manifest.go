@@ -471,6 +471,72 @@ type MicroserviceSpec struct {
 	// KeepBinaries limits the number of binaries (versions) kept by a
 	// microservice with a source
 	KeepBinaries int `yaml:"keepBinaries" json:"keepBinaries,omitempty" jsonschema:"description=With a source: the number of binaries (microservice versions) to keep; the oldest binaries beyond this number are deleted after an upload and on every run\\, but the active binary is always kept. 0 or omitted keeps all binaries,minimum=0,example=3"`
+
+	// Wait waits until an uploaded binary is running and ready
+	Wait *MicroserviceWaitSpec `yaml:"wait" json:"wait,omitempty" jsonschema:"description=With a source: wait until an uploaded binary is active and its instances are running and ready (the default comes from --wait). Nothing is waited for when no binary is uploaded"`
+}
+
+// Values of microservices[].wait.mode and --wait
+const (
+	WaitModeNone     = "none"
+	WaitModeDeferred = "deferred"
+	WaitModeBlocking = "blocking"
+)
+
+// WaitModes are the values of microservices[].wait.mode and --wait
+var WaitModes = []string{WaitModeNone, WaitModeDeferred, WaitModeBlocking}
+
+// Values of microservices[].wait.onFailure
+const (
+	WaitOnFailureFail     = "fail"
+	WaitOnFailureRollback = "rollback"
+)
+
+// DefaultMicroserviceWaitTimeout is how long an uploaded microservice is
+// waited for when wait.timeout is not set
+const DefaultMicroserviceWaitTimeout = 5 * time.Minute
+
+// MicroserviceWaitSpec declares how to wait until an uploaded microservice
+// binary is running and ready
+type MicroserviceWaitSpec struct {
+	Mode      string `yaml:"mode" json:"mode,omitempty" jsonschema:"description=none: the entry is done when the upload succeeds; deferred: checked together with the other deferred microservices after the last section; blocking: the section waits before the next entry (default: --wait\\, else none),enum=none,enum=deferred,enum=blocking"`
+	Timeout   string `yaml:"timeout" json:"timeout,omitempty" jsonschema:"description=How long to wait before the entry fails (Go duration; default 5m),example=5m"`
+	OnFailure string `yaml:"onFailure" json:"onFailure,omitempty" jsonschema:"description=fail (default) reports the entry as failed; rollback also makes the previously active binary active again,enum=fail,enum=rollback"`
+}
+
+// timeout returns the parsed timeout (validated by Manifest.Validate)
+func (w *MicroserviceWaitSpec) timeout() time.Duration {
+	if w == nil || w.Timeout == "" {
+		return DefaultMicroserviceWaitTimeout
+	}
+	d, err := time.ParseDuration(w.Timeout)
+	if err != nil || d <= 0 {
+		return DefaultMicroserviceWaitTimeout
+	}
+	return d
+}
+
+// rollback reports whether the previous binary is made active again when
+// the uploaded one doesn't become ready in time
+func (w *MicroserviceWaitSpec) rollback() bool {
+	return w != nil && w.OnFailure == WaitOnFailureRollback
+}
+
+// validate returns the problems of the wait settings
+func (w *MicroserviceWaitSpec) validate() []string {
+	var errs []string
+	if w.Mode != "" && !slices.Contains(WaitModes, w.Mode) {
+		errs = append(errs, fmt.Sprintf("wait.mode must be one of %s, got %q", strings.Join(WaitModes, ", "), w.Mode))
+	}
+	if w.Timeout != "" {
+		if d, err := time.ParseDuration(w.Timeout); err != nil || d <= 0 {
+			errs = append(errs, fmt.Sprintf("wait.timeout must be a positive duration such as 5m, got %q", w.Timeout))
+		}
+	}
+	if w.OnFailure != "" && w.OnFailure != WaitOnFailureFail && w.OnFailure != WaitOnFailureRollback {
+		errs = append(errs, fmt.Sprintf("wait.onFailure must be %s or %s, got %q", WaitOnFailureFail, WaitOnFailureRollback, w.OnFailure))
+	}
+	return errs
 }
 
 func (m MicroserviceSpec) IsSubscribed() bool {
@@ -930,7 +996,8 @@ var UserIfMissingValues = []string{UserIfMissingCreate, UserIfMissingSkip, UserI
 
 // UserWarnings reports entries which are valid but likely a mistake: an
 // empty list with mode exact removes everything (all inventory roles or
-// global roles of a user, all permissions of a global role)
+// global roles of a user, all permissions of a global role), and a
+// microservice rollback without a previous binary to go back to
 func (m *Manifest) UserWarnings() []string {
 	var warnings []string
 	for i, user := range m.Users {
@@ -950,6 +1017,12 @@ func (m *Manifest) UserWarnings() []string {
 		if !role.Absent() && role.Permissions.Exact() && role.Permissions.Len() == 0 {
 			warnings = append(warnings, fmt.Sprintf(
 				"globalRoles[%d].permissions: mode exact without items removes all permissions of %q", i, role.Name))
+		}
+	}
+	for i, ms := range m.Microservices {
+		if ms.Wait.rollback() && ms.KeepBinaries == 1 {
+			warnings = append(warnings, fmt.Sprintf(
+				"microservices[%d].wait.onFailure: rollback with keepBinaries: 1 keeps no previous binary of %q to go back to (keep 2 or more)", i, ms.Name))
 		}
 	}
 	return warnings
@@ -1872,6 +1945,9 @@ func (m *Manifest) validateMerged() error {
 		if ms.KeepBinaries > 0 && ms.Source == nil {
 			errs = append(errs, fmt.Sprintf("microservices %q: keepBinaries requires a source", ms.Name))
 		}
+		if ms.Wait != nil && ms.Source == nil {
+			errs = append(errs, fmt.Sprintf("microservices %q: wait requires a source (only an uploaded binary is waited for)", ms.Name))
+		}
 	}
 	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
@@ -1988,6 +2064,11 @@ func (m *Manifest) Validate() error {
 		}
 		if ms.KeepBinaries < 0 {
 			errs = append(errs, fmt.Sprintf("microservices[%d]: keepBinaries must not be negative", i))
+		}
+		if ms.Wait != nil {
+			for _, err := range ms.Wait.validate() {
+				errs = append(errs, fmt.Sprintf("microservices[%d]: %s", i, err))
+			}
 		}
 	}
 	extensionNames := map[string]bool{}

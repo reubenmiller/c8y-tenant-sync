@@ -913,3 +913,19 @@ func TestSyncDeploymentManagerDurationsAreIdempotent(t *testing.T) {
 	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{spec}}))
 	assert.Empty(t, f.writes)
 }
+
+func TestSyncDeploymentManagerUnresolvedReferencesInDryRun(t *testing.T) {
+	f, s := newFakeDeploymentManager(t)
+	f.software = map[string][]string{}
+	s.DryRun = true
+	s.DryRunReader = s.Client
+	s.Client = nil
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped",
+		Versions: AdditiveList(DeploymentVersionSpec{Version: "1.0", Modules: []map[string]any{softwareRef("synced-later", "latest")}}),
+	}}}))
+	r := dmResults(s)["fleet@1.0"]
+	assert.Equal(t, ActionPlanned, r.Action, r.Err)
+	assert.Contains(t, r.Detail, "repository references are resolved when the manifest is applied")
+	assert.Contains(t, r.Detail, "software synced-later")
+}

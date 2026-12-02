@@ -355,6 +355,12 @@ func (s *Syncer) createDeploymentVersion(ctx context.Context, reader *api.Client
 	// it never changes
 	modules, refs, err := resolveModules(ctx, reader, version)
 	if err != nil {
+		if s.DryRun {
+			// The items may be synced by the repository sections of the
+			// same manifest, which a dry run does not create
+			s.record(SectionDeploymentManager, item, ActionPlanned, "create "+detail+"; "+unresolvedInDryRun(err), nil)
+			return true
+		}
 		s.record(SectionDeploymentManager, item, ActionFailed, "resolve repository references", err)
 		return false
 	}
@@ -396,6 +402,10 @@ func (s *Syncer) updateDeploymentVersion(ctx context.Context, reader *api.Client
 	// A draft follows the repository: its references are resolved again
 	modules, _, err := resolveModules(ctx, reader, version)
 	if err != nil {
+		if s.DryRun {
+			s.record(SectionDeploymentManager, item, ActionPlanned, "update the draft; "+unresolvedInDryRun(err), nil)
+			return !version.Draft
+		}
 		s.record(SectionDeploymentManager, item, ActionFailed, "resolve repository references", err)
 		return false
 	}
@@ -776,4 +786,11 @@ func present(value gjson.Result) bool {
 		return len(value.Map()) > 0
 	}
 	return value.String() != ""
+}
+
+// unresolvedInDryRun describes a repository reference which a dry run could
+// not resolve: the item may be created by the repository sections of the
+// same manifest when it is applied
+func unresolvedInDryRun(err error) string {
+	return fmt.Sprintf("repository references are resolved when the manifest is applied (not in the tenant yet: %v)", err)
 }

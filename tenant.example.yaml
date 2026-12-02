@@ -28,7 +28,8 @@
 
 # Apply the manifest to other tenants than the current one. Selection modes
 # are additive (union of all matches) and overridable on the command line
-# (--target, --all-children, --target-selector, --include-current).
+# (--target, --all-children, --target-selector, or --ignore-targets for the
+# current tenant only).
 # Credentials for the other tenants come from a placeholder microservice's
 # per-tenant service users (serviceUser mode, default) or from go-c8y-cli
 # session files (sessions mode).

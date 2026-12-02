@@ -2461,6 +2461,48 @@ jobs:
 
 The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: validation and a dry-run preview on pull requests, applying on `main` after an approval, a nightly drift check, several tenants, and encrypted manifests. The binary also runs on its own with the same `C8Y_*` variables, without go-c8y-cli. Add `--report` to keep a record of each run, see [Run reports](#run-reports).
 
+### Moving from the microservice-deployer
+
+The [microservice-deployer](https://github.com/Cumulocity-IoT/microservice-deployer) exits with a code per failure category and prints what it didn't deliver. tenant-sync has one exit code for every failure: `0` when the run succeeded and `1` when anything failed (a failed item, an aborted run, an invalid manifest, or changes with `--fail-on-change`). The details are in the [JSON report](#run-reports), so a pipeline which branched on the exit code reads the report instead:
+
+```sh
+status=0
+c8y tenant-sync run tenant.yaml --report report.json || status=$?
+
+if [ -f report.json ]; then
+  # Why the run was aborted, if it was
+  jq -r '.error // empty' report.json
+  # One line per failed item: tenant, section, item, detail, error
+  jq -r '.results[] | select(.action == "failed") | [.tenant // "", .section, .item, .detail // "", .error // ""] | @tsv' report.json
+fi
+exit "$status"
+```
+
+`jq -e` turns a question about the report into an exit code, for example to fail only on download failures, or to check the overall status:
+
+```sh
+jq -e '[.results[] | select(.action == "failed" and .detail == "resolve source")] | length == 0' report.json > /dev/null
+jq -e '.summary.status != "failed"' report.json > /dev/null
+```
+
+The report is not written when the run stops before syncing, such as for an invalid manifest or a missing session, so check that the file exists before reading it. Run `c8y tenant-sync validate` as its own step to tell these apart from sync failures.
+
+| Exit code | microservice-deployer category | In tenant-sync |
+|-----------|--------------------------------|----------------|
+| 2 | Download | A failed item in `microservices`, `applications` or `extensions` with `detail` `resolve source`; the `error` names the URL, repository or path. `validate --check-sources` finds most of them before the run |
+| 3 | Platform | A failed item with any other `detail`, such as `lookup`, `create extension`, `upload version 1.2.0` or `deploy web application` |
+| 4 | Subscription | A failed item in `microservices` or `applications` with `detail` `subscribe` or `unsubscribe`. A subscription which only the owner tenant can change is `skipped`, not failed (see [Subscriptions](#subscriptions)) |
+| 5 | Tenant lookup | The top-level `error` of the report, such as `no tenant found with domain "..."`, with `summary.status` `failed`. The run stops before it syncs the tenants, so their items are missing from `results` |
+| 6 | Invalid input | The run stops before syncing, with the problems printed and no report. `validate` reports the same problems |
+| 7 | Plugin install | A failed item in `applications` named `<application>/<extension>`, or `<application>/extensions` for the removal of unlisted extensions with `mode: exact` |
+| 9 | Conflicting configuration | Rejected when the manifest is loaded, like invalid input |
+
+The microservice-deployer's "Undelivered" summary is replaced by:
+
+- the `❌ Failures:` list at the end of the console output, one line per failed item with its section and error,
+- the failed items in `results` of the JSON report (`summary.counts.failed` counts them),
+- the table of changed and failed items in the Markdown report, which GitHub Actions shows in the step summary.
+
 ## Architecture
 
 ```

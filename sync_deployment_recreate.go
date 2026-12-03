@@ -88,13 +88,20 @@ func (s *Syncer) recreateDeployment(ctx context.Context, reader *api.Client, spe
 	target := renamedDeploymentSpec(spec, current)
 	finalStatus := cmp.Or(target.Status, "ACTIVE")
 
-	var copies []string
+	// Absent versions are not copied, and in mode exact neither are the
+	// versions which are not listed (they would be deleted right after),
+	// except the active version and activeVersion, which are kept
+	oldActive := current.ActiveTargetStateVersion()
+	var copies, dropped []string
 	for _, version := range oldOrder {
-		if !slices.ContainsFunc(spec.Versions.Items, func(v DeploymentVersionSpec) bool { return v.Version == version && v.Absent() }) {
+		switch {
+		case slices.ContainsFunc(spec.Versions.Items, func(v DeploymentVersionSpec) bool { return v.Version == version && v.Absent() }):
+		case spec.Versions.Exact() && !listedVersion(spec, version) && version != oldActive && version != spec.ActiveVersion:
+			dropped = append(dropped, version)
+		default:
 			copies = append(copies, version)
 		}
 	}
-	oldActive := current.ActiveTargetStateVersion()
 	if target.ActiveVersion == "" && oldActive != "" && slices.Contains(copies, oldActive) {
 		target.ActiveVersion = oldActive
 	}
@@ -137,6 +144,9 @@ func (s *Syncer) recreateDeployment(ctx context.Context, reader *api.Client, spe
 	if len(rebuiltNames) > 0 {
 		parts = append(parts, fmt.Sprintf("created %s from the manifest", strings.Join(rebuiltNames, ", ")))
 	}
+	if len(dropped) > 0 {
+		parts = append(parts, fmt.Sprintf("dropped %d version(s) which are not listed: %s", len(dropped), strings.Join(dropped, ", ")))
+	}
 	if len(parts) > 0 {
 		note += " (" + strings.Join(parts, "; ") + ")"
 	}
@@ -147,6 +157,7 @@ func (s *Syncer) recreateDeployment(ctx context.Context, reader *api.Client, spe
 		planned := target
 		planned.ActiveVersion = spec.ActiveVersion
 		s.syncDeploymentVersions(ctx, reader, planned, nil, nil, "")
+		s.recordDropped(spec.Key, dropped, ActionPlanned, "delete: not listed, mode exact")
 		return
 	}
 
@@ -154,6 +165,7 @@ func (s *Syncer) recreateDeployment(ctx context.Context, reader *api.Client, spe
 		s.record(SectionDeploymentManager, spec.Key, ActionFailed, "recreate ("+reason+"): delete", result.Err)
 		return
 	}
+	s.recordDropped(spec.Key, dropped, ActionDeleted, "not listed, mode exact")
 	// From here on the old deployment is gone: a failure says what is lost
 	lost := func(from int) error {
 		if from >= len(copies) {
@@ -223,6 +235,14 @@ func (s *Syncer) recreateDeployment(ctx context.Context, reader *api.Client, spe
 	}
 	if result := s.Client.DeploymentManager.Deployments.Update(ctx, spec.Key, deployments.UpdateOptions{Body: body}); result.Err != nil {
 		s.record(SectionDeploymentManager, spec.Key+"/status", ActionFailed, "set status "+finalStatus+" after recreating it", result.Err)
+	}
+}
+
+// recordDropped reports the versions a recreate does not copy because they
+// are not listed in mode exact
+func (s *Syncer) recordDropped(key string, versions []string, action Action, detail string) {
+	for _, version := range versions {
+		s.record(SectionDeploymentManager, key+"@"+version, action, detail, nil)
 	}
 }
 

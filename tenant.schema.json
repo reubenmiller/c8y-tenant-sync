@@ -573,7 +573,7 @@
             ]
           },
           "type": "array",
-          "description": "Settings whose change may recreate the deployment under the same key, with its versions copied as they are stored and its active version kept. priorityResolution can never change, so a different value recreates it; a gateController or gateConfiguration change is applied in place when the API accepts it and recreates the deployment when the API refuses it (e.g. while a step is active). versions recreates it when a published version (which can never change) differs from the manifest, and creates the changed versions from the manifest. Recreating resets the rollout progress. Without it such a change fails"
+          "description": "Settings whose change may recreate the deployment under the same key, with its versions copied as they are stored (in mode exact only the listed versions and the active version) and its active version kept. priorityResolution can never change, so a different value recreates it; a gateController or gateConfiguration change is applied in place when the API accepts it and recreates the deployment when the API refuses it (e.g. while a step is active). versions recreates it when a published version (which can never change) differs from the manifest, and creates the changed versions from the manifest. Recreating resets the rollout progress. Without it such a change fails"
         },
         "name": {
           "type": "string",

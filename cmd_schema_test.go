@@ -71,6 +71,22 @@ func TestSchemaAcceptsTemplates(t *testing.T) {
 
 	// The minimal init template must satisfy the schema
 	assert.NoError(t, validateYAML(t, schema, []byte(minimalTemplate)), "init template must satisfy the schema")
+
+	// A web application cloned from the parent tenant (source.parent alone)
+	parentSource := `
+applications:
+  - name: devicemanagement
+    description: Tenant-owned copy
+    owner: target
+    source:
+      parent:
+        name: devicemanagement
+    keepBinaries: 3
+  - name: cockpit
+    source:
+      parent: {}
+`
+	assert.NoError(t, validateYAML(t, schema, []byte(parentSource)), "source.parent must satisfy the schema")
 }
 
 func TestSchemaRejectsInvalidManifests(t *testing.T) {
@@ -91,6 +107,17 @@ software:
   - source:
       path: ./a
       url: https://example.com/b
+`,
+		},
+		{
+			name: "source with both parent and github",
+			content: `
+applications:
+  - name: devicemanagement
+    source:
+      parent: {}
+      github:
+        repo: Cumulocity-IoT/devicemanagement
 `,
 		},
 		{

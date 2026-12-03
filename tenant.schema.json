@@ -2733,6 +2733,11 @@
                 "required": [
                   "cloudsmith"
                 ]
+              },
+              {
+                "required": [
+                  "parent"
+                ]
               }
             ]
           },
@@ -2761,6 +2766,11 @@
               {
                 "required": [
                   "cloudsmith"
+                ]
+              },
+              {
+                "required": [
+                  "parent"
                 ]
               }
             ]
@@ -2791,6 +2801,11 @@
                 "required": [
                   "cloudsmith"
                 ]
+              },
+              {
+                "required": [
+                  "parent"
+                ]
               }
             ]
           },
@@ -2819,6 +2834,11 @@
               {
                 "required": [
                   "cloudsmith"
+                ]
+              },
+              {
+                "required": [
+                  "parent"
                 ]
               }
             ]
@@ -2849,11 +2869,50 @@
                 "required": [
                   "http"
                 ]
+              },
+              {
+                "required": [
+                  "parent"
+                ]
               }
             ]
           },
           "required": [
             "cloudsmith"
+          ]
+        },
+        {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "path"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              },
+              {
+                "required": [
+                  "github"
+                ]
+              },
+              {
+                "required": [
+                  "http"
+                ]
+              },
+              {
+                "required": [
+                  "cloudsmith"
+                ]
+              }
+            ]
+          },
+          "required": [
+            "parent"
           ]
         }
       ],

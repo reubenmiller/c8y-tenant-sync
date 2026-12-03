@@ -65,11 +65,12 @@ func (ConfigurationSpec) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
-// JSONSchemaExtend enforces that exactly one of path, url or github is set,
-// mirroring Source.Validate
+// JSONSchemaExtend enforces that exactly one source kind is set, mirroring
+// Source.validate. parent is listed too because applications accept it; the
+// other sections reject it in Source.Validate (the schema is shared)
 func (Source) JSONSchemaExtend(schema *jsonschema.Schema) {
 	// Exactly one of the source kinds
-	kinds := []string{"path", "url", "github", "http", "cloudsmith"}
+	kinds := []string{"path", "url", "github", "http", "cloudsmith", "parent"}
 	schema.OneOf = nil
 	for _, kind := range kinds {
 		var others []*jsonschema.Schema

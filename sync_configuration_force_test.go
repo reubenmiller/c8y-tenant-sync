@@ -56,7 +56,7 @@ func TestConfigurationEntryForce(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncConfiguration(context.Background(), []ConfigurationSpec{
-		{Name: "mosquitto", ConfigurationType: "mosquitto.conf", Content: "listener 8883\n", Force: true},
+		{Name: "mosquitto", ConfigurationType: "mosquitto.conf", Content: "listener 8883\n", Replace: true},
 		// Not forced: stays as it is, although it is in the same run
 		{Name: "collectd", ConfigurationType: "collectd.conf", Content: "Interval 10\n"},
 	}))
@@ -78,7 +78,7 @@ func TestConfigurationEntryForce(t *testing.T) {
 func TestConfigurationGlobalForceStillApplies(t *testing.T) {
 	f := fakeExistingConfiguration(t)
 	s := newFakeSyncer(t, f)
-	s.Force = true
+	s.Replace = true
 
 	require.NoError(t, s.SyncConfiguration(context.Background(), []ConfigurationSpec{
 		{Name: "collectd", ConfigurationType: "collectd.conf", Content: "Interval 10\n"},
@@ -90,7 +90,7 @@ func TestConfigurationForceInManifest(t *testing.T) {
 	path := writeManifest(t, `configuration:
   - name: mosquitto
     configurationType: mosquitto.conf
-    force: true
+    replace: true
     content: |
       listener 1883
   - configurationType: collectd.conf
@@ -100,7 +100,18 @@ func TestConfigurationForceInManifest(t *testing.T) {
 `)
 	manifest, err := LoadManifest(path)
 	require.NoError(t, err)
-	assert.True(t, manifest.Configuration[0].Force)
-	assert.True(t, manifest.Configuration[1].Force, "force also applies to entries with a source")
+	assert.True(t, manifest.Configuration[0].Replace)
+	assert.True(t, manifest.Configuration[1].Force, "the former name force is still read, also for entries with a source")
+	assert.NoError(t, validateYAML(t, compileSchema(t), []byte("configuration:\n  - name: a\n    configurationType: x\n    replace: true\n    content: b\n")))
 	assert.NoError(t, validateYAML(t, compileSchema(t), []byte("configuration:\n  - name: a\n    configurationType: x\n    force: true\n    content: b\n")))
+}
+
+func TestConfigurationEntryFormerForceName(t *testing.T) {
+	f := fakeExistingConfiguration(t)
+	s := newFakeSyncer(t, f)
+
+	require.NoError(t, s.SyncConfiguration(context.Background(), []ConfigurationSpec{
+		{Name: "collectd", ConfigurationType: "collectd.conf", Content: "Interval 10\n", Force: true},
+	}))
+	assert.Len(t, f.Requests(http.MethodPost, "/inventory/binaries"), 1, "force: true still replaces the entry")
 }

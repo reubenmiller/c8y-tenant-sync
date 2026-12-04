@@ -240,7 +240,7 @@ func (s *Syncer) uploadSoftwareVersion(ctx context.Context, info *SoftwareInfo, 
 	}
 
 	var result op.Result[jsonmodels.SoftwareVersion]
-	if s.Force {
+	if s.Replace {
 		result = s.Client.Repository.Software.Versions.UpsertByVersion(ctx, createOpts)
 	} else {
 		result = s.Client.Repository.Software.Versions.GetOrCreateVersion(ctx, createOpts)

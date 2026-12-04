@@ -154,11 +154,11 @@ func TestMicroserviceWithoutSourceVersionIsOnlyUploadedWithForce(t *testing.T) {
 
 	r := syncService(t, f, Source{Path: zip})
 	assert.Equal(t, ActionUnchanged, r.Action, r.Err)
-	assert.Equal(t, "binary upload skipped (no version in the source; use --force to re-upload)", r.Detail)
+	assert.Equal(t, "binary upload skipped (no version in the source; use --replace to re-upload)", r.Detail)
 	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications/51/binaries"))
 
 	s := newFakeSyncer(t, f)
-	s.Force = true
+	s.Replace = true
 	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{{Name: "my-service", Source: &Source{Path: zip}}}))
 	r = firstResult(s, "my-service")
 	assert.Equal(t, ActionUpdated, r.Action, r.Err)
@@ -171,14 +171,14 @@ func TestMicroserviceWithoutHostingFailsBeforeDownloading(t *testing.T) {
 	r := syncService(t, f, Source{Path: zip})
 
 	assert.Equal(t, ActionFailed, r.Action)
-	assert.EqualError(t, r.Err, "the tenant t123 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --force to try the upload anyway")
+	assert.EqualError(t, r.Err, "the tenant t123 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway")
 	assert.Empty(t, exactRequests(f, http.MethodPost, "/application/applications"), "nothing is created")
 	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications/50/binaries"))
 	assert.Empty(t, f.Requests(http.MethodPost, "/tenant/tenants/t123/applications"), "nothing is subscribed")
 
 	// --force tries the upload anyway
 	s := newFakeSyncer(t, f)
-	s.Force = true
+	s.Replace = true
 	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{{Name: "my-service", Source: &Source{Path: zip}}}))
 	assert.Equal(t, ActionCreated, firstResult(s, "my-service").Action, firstResult(s, "my-service").Err)
 }

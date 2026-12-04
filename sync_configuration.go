@@ -84,10 +84,10 @@ func (s *Syncer) configurationCreateOptions(spec ConfigurationSpec, name string)
 }
 
 // upsertConfiguration creates the configuration item if it does not exist
-// (or replaces it with --force or the entry's force) and records the outcome
+// (or replaces it with --replace or the entry's replace) and records the outcome
 func (s *Syncer) upsertConfiguration(ctx context.Context, spec ConfigurationSpec, item, detail string, createOpts configuration.CreateOptions) {
 	var result op.Result[jsonmodels.Configuration]
-	if s.Force || spec.Force {
+	if s.Replace || spec.Replace || spec.Force {
 		result = s.Client.Repository.Configuration.UpsertByName(ctx, createOpts)
 	} else {
 		result = s.Client.Repository.Configuration.GetOrCreate(ctx, createOpts)

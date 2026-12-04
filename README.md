@@ -102,7 +102,7 @@ c8y tenant-sync run tenant.yaml
 c8y --session customer1.json --dry tenant-sync run tenant.yaml
 ```
 
-Flags placed after the extension name (such as `--manifest`, `--force`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
+Flags placed after the extension name (such as `--manifest`, `--replace`, `--verbose` and `--debug`) are passed to tenant-sync unchanged.
 
 More examples:
 
@@ -114,7 +114,10 @@ c8y tenant-sync run tenant.yaml --only firmware,deviceProfiles
 c8y tenant-sync run base.yaml prod.yaml --dry
 
 # Replace existing version binaries (instead of skipping existing versions)
-c8y tenant-sync run tenant.yaml --force
+c8y tenant-sync run tenant.yaml --replace
+
+# Apply to all child tenants without the confirmation prompt
+c8y tenant-sync run tenant.yaml --all-children --force
 
 # Sync multiple tenants from the same manifest (one session per tenant) ...
 c8y --session tenant-a.json tenant-sync run tenant.yaml
@@ -169,7 +172,9 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
 | `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
-| `--force` | | Replace existing version binaries / configuration files |
+| `--replace` | | Replace existing version binaries, configuration files and application binaries, also when the version is unchanged |
+| `--force`, `-f` | | Do not prompt for confirmation (also `C8Y_SETTINGS_DEFAULTS_FORCE=true`); ignored with `--confirm`, see [Confirmation](#confirmation) |
+| `--confirm` | | Prompt for confirmation, also when the run changes only the current tenant (also `C8Y_SETTINGS_DEFAULTS_CONFIRM=true`) |
 | `--concurrency` | `5` | Concurrent software version uploads per target tenant (1–20); with `--workers`, the worst case is the product of both |
 | `--workers` | `1` | Number of target tenants applied at the same time (1–20; overrides `C8Y_SETTINGS_DEFAULTS_WORKERS` and `targets.workers`), the same flag go-c8y-cli uses for its own workers, see [Applying targets concurrently](#applying-targets-concurrently) |
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
@@ -874,7 +879,7 @@ firmware:
 
 Software and configuration entries upload by default. Set `linkOnly: true` on them to link instead.
 
-Changing `linkOnly` on an entry which was already synced updates the existing versions on the next run, without `--force`: a linked version is replaced with an uploaded binary, an uploaded one is switched to the link (and its old binary removed), and a link whose URL changed is updated. An already uploaded binary is not compared by content, so replacing it still needs `--force`.
+Changing `linkOnly` on an entry which was already synced updates the existing versions on the next run, without `--replace`: a linked version is replaced with an uploaded binary, an uploaded one is switched to the link (and its old binary removed), and a link whose URL changed is updated. An already uploaded binary is not compared by content, so replacing it still needs `--replace`.
 
 Any source can be marked `optional: true`: when the local path does not exist or nothing matches (no files, no release assets), the entry is reported as `skipped` instead of failing the run. This is useful when a build directory only exists on some pipelines.
 
@@ -973,7 +978,7 @@ configuration:
     configurationType: mosquitto.conf
     deviceType: thin-edge.io
     filename: mosquitto.conf   # optional, defaults to the name
-    force: true                # re-upload on every run, so content changes are applied
+    replace: true              # re-upload on every run, so content changes are applied
     content: |
       listener 1883
       allow_anonymous false
@@ -986,7 +991,7 @@ configuration:
 
 - Inline `content` is uploaded as a file called `filename` (defaults to the `name`). `${VAR}` references in the content are expanded, and the content can be [encrypted with SOPS](#secrets-with-sops) (e.g. `encrypted_regex: ^(content)$`), so configuration with secrets can be kept in git.
 - `url` and `content` are mutually exclusive. With neither, the configuration item is created without a url.
-- An existing configuration item is not changed when its content changes, since the uploaded file is not compared. Set `force: true` on the entry to replace the item and re-upload its file on every run, so changes are applied (like `--force`, but only for this entry). This also works for entries with a source. A forced entry is reported as `updated` on every run.
+- An existing configuration item is not changed when its content changes, since the uploaded file is not compared. Set `replace: true` on the entry to replace the item and re-upload its file on every run, so changes are applied (like `--replace`, but only for this entry). This also works for entries with a source. Such an entry is reported as `updated` on every run. The former name `force: true` is still read.
 
 ### Additive and exact lists
 
@@ -1200,14 +1205,14 @@ With a `source`, the microservice is also created when missing (`contextPath` de
 
 - the microservice is new, or has no binary yet (for example after a failed upload),
 - the source version differs from the `manifest.version` of the microservice. The version comes from the filename (`my-microservice-1.2.0.zip`), the GitHub release tag or the `version` of an [http source](#http-sources), so a scheduled run picks up new releases,
-- or `--force` is given. Without a version in the source, an existing binary is only replaced with `--force`.
+- or `--replace` is given. Without a version in the source, an existing binary is only replaced with `--replace`.
 
 The source is downloaded before the microservice is created, so a failed download does not leave a microservice without a binary behind.
 
 Hosting your own microservices requires the tenant running the sync to be subscribed to the `feature-microservice-hosting` application, which its parent tenant (or your Cumulocity provider) controls. Before uploading, the subscriptions of the tenant are checked. Without the feature application, the entry fails before anything is downloaded or created:
 
 ```
-  ✗ [microservices] cloud-http-proxy (failed): the tenant t12345 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --force to try the upload anyway
+  ✗ [microservices] cloud-http-proxy (failed): the tenant t12345 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway
 ```
 
 The check only applies when an upload is needed, and is skipped when the subscriptions can't be read. A parent tenant can enable hosting for its child tenants with tenant-sync, for example with `tenants[].applications: [feature-microservice-hosting]`.
@@ -1392,7 +1397,7 @@ On each run:
 
 - Only an application owned by the tenant running the sync counts as existing. The built-in `devicemanagement` application owned by the `management` tenant is left alone, and a tenant-owned copy with the same name and context path is created. That copy then replaces the subscribed application for the tenant. Its key defaults to `<tenant>-<name>-application-key`, since the built-in application already uses `<name>-application-key`; set `key` to choose another. An explicit `key` is kept in sync on every run (see [renaming web applications](#renaming-web-applications-and-changing-keys)). Like any manifest value it can use environment variables, for example `key: ${C8Y_TENANT}-dm-key` (c8y passes `C8Y_TENANT` to the extension; set it yourself when running the binary directly, otherwise the reference is left as written).
 - The copy inherits the `description` of the application it replaces. The inherited description is set when the copy is created, or filled in when the copy has none, but never overwrites a description changed afterwards (for example in the UI). Set `description` in the entry to use your own; an explicit description is kept in sync on every run.
-- The release is listed without downloading it and its version (from the asset filename such as `devicemanagement-1025.15.3.zip`, otherwise the release tag) is compared with the `manifest.version` of the application. The archive is only downloaded and uploaded when the versions differ, so a scheduled run picks up new releases without `--force`:
+- The release is listed without downloading it and its version (from the asset filename such as `devicemanagement-1025.15.3.zip`, otherwise the release tag) is compared with the `manifest.version` of the application. The archive is only downloaded and uploaded when the versions differ, so a scheduled run picks up new releases without `--replace`:
 
   ```
     ↻ [applications] devicemanagement (updated): version 1025.14.0 -> 1025.15.3 (uploaded devicemanagement-1025.15.3.zip)
@@ -1400,7 +1405,7 @@ On each run:
 
 - The uploaded archive is activated (`activeVersionId`) and the tenant is subscribed to its copy; a subscription to the built-in application of the same name does not count.
 - With `keepBinaries: N`, the oldest binaries (application versions) beyond N are deleted after each upload; the active binary and the one just uploaded are never deleted. Without it all binaries are kept, so every release adds another archive to the application. The cleanup also runs when the version is already active, so lowering N or binaries left over from earlier deployments are cleaned up on the next run.
-- `--force` re-uploads the archive even when the version is already active. When no version can be read from the source, an existing application is only re-uploaded with `--force`.
+- `--replace` re-uploads the archive even when the version is already active. When no version can be read from the source, an existing application is only re-uploaded with `--replace`.
 
 Uploading a new archive replaces the application binary only. The extensions installed into the application (through the Administration application or the `extensions` of the entry) are stored in the application `config` and are kept.
 
@@ -1449,7 +1454,7 @@ applications:
       - deployment-strategy-ui
 ```
 
-On each run the `manifest.version` of the parent's application is compared with the version of the tenant-owned copy. Nothing is copied while they match. When the copy is missing or its version differs (or with `--force`), the tenant clones the parent's application (Cumulocity names the clone `clone<name>`), downloads the active binary of the clone, deletes the clone again and uploads the binary to its own copy. A tenant can't download the binary of an application it does not own, which is why the temporary clone is needed. Everything else works as for a release source: the copy keeps the name and context path, inherits the description, rotates its binaries with `keepBinaries` and keeps its extensions.
+On each run the `manifest.version` of the parent's application is compared with the version of the tenant-owned copy. Nothing is copied while they match. When the copy is missing or its version differs (or with `--replace`), the tenant clones the parent's application (Cumulocity names the clone `clone<name>`), downloads the active binary of the clone, deletes the clone again and uploads the binary to its own copy. A tenant can't download the binary of an application it does not own, which is why the temporary clone is needed. Everything else works as for a release source: the copy keeps the name and context path, inherits the description, rotates its binaries with `keepBinaries` and keeps its extensions.
 
 ```
   ↻ [applications] devicemanagement (updated): version 1025.14.0 -> 1025.15.8 (uploaded devicemanagement-1025.15.8.zip); copied from the application of tenant management
@@ -1518,7 +1523,7 @@ extensions:
 - `tags` are the tags which the version of the source carries, on every run. A tag on another version is moved to it, so rolling tags such as `stable` follow each new release, and a skipped upload still ends with the expected tags (see [Rolling tags and rollbacks](#rolling-tags-and-rollbacks)). Tags which are not listed are left as they are, and an empty list (`tags: []`) manages no tags.
 - `webSdkStableTag: true` adds the tag `<major>-stable`, taken from the `webSdkVersion` in the `cumulocity.json` of the version (`1018.0.42` gives `1018-stable`). It moves like the other tags. Each major version has its own tag, so `1018-stable` stays on the newest 1018 version when a 1020 version is uploaded. An entry with `webSdkStableTag` fails when the `cumulocity.json` has no `webSdkVersion`.
 - The version holding the `latest` tag is the active version of the extension, as when you upload it in the Administration application. A version which gets the `latest` tag, by an upload or a tag move, is activated. An extension without an active version gets its `latest` version activated on the next run.
-- Versions are never deleted, and `--force` does not upload a version which is already on the extension.
+- Versions are never deleted, and `--replace` does not upload a version which is already on the extension.
 - `availability` decides who can see and install the extension, as on the extension's page in the Administration application: `PRIVATE` for the tenant running the sync only, `SHARED` for its subtenants too, and `MARKET` for every tenant. It is set when the extension is created and kept in sync on every run, also when the version is already uploaded:
 
   ```
@@ -2246,7 +2251,7 @@ smartFunctions:
 
 The rule name defaults to the package folder name, or the archive filename without `.tar.gz`/`.tgz`. Packages are read and validated locally first (also in dry-run mode), so format errors such as MQTT wildcards in `input.topicPattern` show up before anything is uploaded.
 
-A rule is only deployed when its smart function code, configuration (description, tags, disabled, input) or tests differ from the deployed rule, or when its last deployment failed. `--force` deploys every rule. After the upload, the sync waits for the deployment to finish (`waitTimeout`) and reports errors from the engine as failures.
+A rule is only deployed when its smart function code, configuration (description, tags, disabled, input) or tests differ from the deployed rule, or when its last deployment failed. `--replace` deploys every rule. After the upload, the sync waits for the deployment to finish (`waitTimeout`) and reports errors from the engine as failures.
 
 A `url` source (for example a release asset or any other download link to a `.tar.gz`) is downloaded before the package is read. Dry-run mode does not download it, so the package is only validated in a real run.
 
@@ -2425,6 +2430,34 @@ The live view is chosen automatically when all of these hold, otherwise the outp
 ```bash
 c8y tenant-sync run tenant.yaml --all-children --workers 4 --noProgress
 ```
+
+#### Confirmation
+
+A run which changes other tenants than the one of the session (targets, or child tenants created by the `tenants` section) asks once before it changes anything, like the go-c8y-cli commands do. The tenants are resolved first, so the prompt names them:
+
+```text
+? Confirm (tenant-sync)
+Apply tenant.yaml to 12 tenants on https://parent.example.com
+  t100  parent.example.com  (current tenant)
+  t101  customer-a.example.com
+  t102  customer-b.example.com
+  … and 9 more (--verbose lists all)
+Sections: all
+[y] Yes  [n] No  (default is "n"): 
+```
+
+Only `y` or `yes` goes ahead. Any other answer, or Ctrl+C, stops the run before anything is changed.
+
+The prompt is only shown when it can be answered. It is skipped when:
+
+- stdin or stderr is not a terminal (pipes, scripts, a manifest read from stdin), with the same `C8Y_FORCE_STDERR_TTY` override as the progress view.
+- CI is detected (the variables listed above), or the go-c8y-cli CI mode is on (`C8Y_SETTINGS_CI=true`).
+- `--dry` is given, since a dry run changes nothing.
+- `--force` (`-f`) is given, or the go-c8y-cli setting `C8Y_SETTINGS_DEFAULTS_FORCE` is `true`.
+
+`--confirm` (or `C8Y_SETTINGS_DEFAULTS_CONFIRM=true`) asks also when the run changes only the current tenant, and wins over `--force`, as in go-c8y-cli. It fails when there is no terminal to answer on.
+
+Give `--force` and `--confirm` after `tenant-sync`: go-c8y-cli does not pass them to extensions when they are placed before the extension name. Up to v0.15.0, `--force` replaced existing binaries; that is now `--replace`.
 
 ### Provision child tenants
 
@@ -2851,9 +2884,9 @@ sources:
 The microservice-deployer reads names and versions from the `cumulocity.json` of the downloaded zips, while the import downloads nothing. Everything which needs a review is printed as a warning and listed at the top of the manifest:
 
 - **Names.** Web applications and extensions are named after their files too, so check them against the `name` in their `cumulocity.json`. A GitHub source is named after the repository.
-- **Versions.** When a filename has no version, the version is taken from a folder named like a version (`10.17.0.0.40` above). Without either, set `version` on the http source, otherwise an existing binary is only replaced with `--force`.
+- **Versions.** When a filename has no version, the version is taken from a folder named like a version (`10.17.0.0.40` above). Without either, set `version` on the http source, otherwise an existing binary is only replaced with `--replace`.
 - **`SKIP_SUBSCRIPTION=true`** has no equivalent: every microservice with a source is subscribed to the target tenant.
-- **Other variables** are reported with what replaces them: `RETRY_NUMBER` and `C8Y_SETTINGS_DEFAULTS_TIMEOUT` (`--retries` and `--timeout`), `WAITING_TIME` (`--wait`), `FORCE_UPLOAD` (`--force`) and the deprecated key mappings (`key`). The tenant (`HOST_NAME`, `USERNAME`, `PASSWORD`) comes from the go-c8y-cli session and is not imported.
+- **Other variables** are reported with what replaces them: `RETRY_NUMBER` and `C8Y_SETTINGS_DEFAULTS_TIMEOUT` (`--retries` and `--timeout`), `WAITING_TIME` (`--wait`), `FORCE_UPLOAD` (`--replace`) and the deprecated key mappings (`key`). The tenant (`HOST_NAME`, `USERNAME`, `PASSWORD`) comes from the go-c8y-cli session and is not imported.
 
 The manifest is validated before it is written, and `--force` overwrites an existing `--output-file`.
 

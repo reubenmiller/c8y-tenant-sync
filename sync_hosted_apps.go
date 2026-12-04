@@ -37,9 +37,9 @@ func archiveVersion(file ResolvedFile) string {
 //
 // The source is listed first without downloading. The archive is only
 // downloaded and uploaded when the application is new, its manifest.version
-// differs from the source version, or with --force. When no version can be
+// differs from the source version, or with --replace. When no version can be
 // read from the source, an existing application is only re-uploaded with
-// --force.
+// --replace.
 func (s *Syncer) ensureHostedApplication(ctx context.Context, spec ApplicationSpec) (string, bool) {
 	return s.ensureAppSelfLink(spec.Name, func() (string, bool) {
 		return s.createHostedApplication(ctx, spec)
@@ -171,10 +171,10 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 		currentVersion = own.Get("manifest.version").String()
 		upToDate := desiredVersion != "" && desiredVersion == currentVersion
 		unknown := desiredVersion == ""
-		if !s.Force && (upToDate || unknown) {
+		if !s.Replace && (upToDate || unknown) {
 			detail := "version " + currentVersion + " already active"
 			if unknown {
-				detail = "binary upload skipped (no version in the source; use --force to re-upload)"
+				detail = "binary upload skipped (no version in the source; use --replace to re-upload)"
 			}
 			action := ActionUnchanged
 			if changeNote != "" {

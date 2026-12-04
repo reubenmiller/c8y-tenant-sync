@@ -197,7 +197,7 @@ func TestHostedApplicationForceReuploadsSameVersion(t *testing.T) {
 	f := newFakeC8y(t)
 	f = fakeHostedTenant(t, ownDeviceManagement(f.server.URL, "1025.15.3"))
 	s, _ := hostedSyncer(t, f, "1025.15.3")
-	s.Force = true
+	s.Replace = true
 
 	require.NoError(t, s.SyncApplications(context.Background(), []ApplicationSpec{hostedSpec()}))
 

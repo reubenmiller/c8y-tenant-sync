@@ -185,7 +185,7 @@ microservices:
     subscribed: false
 
   # With a source, the microservice is created if missing and its binary (zip)
-  # uploaded when it has none or the source version differs (or with --force)
+  # uploaded when it has none or the source version differs (or with --replace)
   - name: my-microservice
     source:
       path: ./build/my-microservice.zip
@@ -555,7 +555,7 @@ configuration:
     configurationType: mosquitto.conf
     deviceType: thin-edge.io
     filename: mosquitto.conf
-    force: true # re-upload on every run, so content changes are applied
+    replace: true # re-upload on every run, so content changes are applied
     content: |
       listener 1883
       allow_anonymous false

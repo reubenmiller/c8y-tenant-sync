@@ -466,7 +466,7 @@ func subscriptionErrorHint(err error, tenantID string) error {
 
 // ensureApplication looks up the application and, when the spec has a source,
 // creates it if missing and uploads its binary. The binary is uploaded on
-// creation and, for existing applications, only with --force (binary content
+// creation and, for existing applications, only with --replace (binary content
 // cannot be compared, so unconditional uploads would break idempotency).
 // Returns the application self link and whether to continue with subscription.
 //
@@ -504,7 +504,7 @@ func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string,
 
 	// A source is given. List it without downloading to read the version:
 	// the binary is uploaded when the application is new, has no binary yet
-	// (e.g. an earlier upload failed), runs another version, or with --force
+	// (e.g. an earlier upload failed), runs another version, or with --replace
 	probe := *s.Resolver
 	probe.SkipDownload = true
 	listed, err := probe.Resolve(*entry.source)
@@ -533,13 +533,13 @@ func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string,
 			reason = "no binary"
 		case desiredVersion != "" && desiredVersion != currentVersion:
 			reason = "version"
-		case s.Force:
-			reason = "force"
+		case s.Replace:
+			reason = "replace"
 		}
 		if reason == "" && entry.manifest == nil {
 			detail := "version " + currentVersion + " already active"
 			if desiredVersion == "" {
-				detail = "binary upload skipped (no version in the source; use --force to re-upload)"
+				detail = "binary upload skipped (no version in the source; use --replace to re-upload)"
 			}
 			return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 		}
@@ -590,7 +590,7 @@ func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string,
 			if len(drift) == 0 {
 				detail := "version " + currentVersion + " already active with the manifest overrides"
 				if desiredVersion == "" {
-					detail = "manifest overrides already active (no version in the source; use --force to re-upload)"
+					detail = "manifest overrides already active (no version in the source; use --replace to re-upload)"
 				}
 				return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 			}
@@ -748,14 +748,14 @@ func (s *Syncer) deleteOldBinaries(ctx context.Context, entry appEntry, appID, a
 
 // checkMicroserviceHosting records a failure and returns false when the
 // entry is a microservice which the tenant running the sync can't host
-// (unless --force is given)
+// (unless --replace is given)
 func (s *Syncer) checkMicroserviceHosting(ctx context.Context, entry appEntry) bool {
-	if entry.section != SectionMicroservices || s.Force {
+	if entry.section != SectionMicroservices || s.Replace {
 		return true
 	}
 	if owner, hosting := s.microserviceHosting(ctx); !hosting {
 		s.record(entry.section, entry.name, ActionFailed, "",
-			fmt.Errorf("the tenant %s is not subscribed to %s, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --force to try the upload anyway", owner, FeatureMicroserviceHosting))
+			fmt.Errorf("the tenant %s is not subscribed to %s, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway", owner, FeatureMicroserviceHosting))
 		return false
 	}
 	return true

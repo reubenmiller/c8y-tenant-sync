@@ -104,7 +104,7 @@ func (p smartFunctionPackage) load() (*dataprep.RulePackage, error) {
 // SyncSmartFunctions deploys Data Preparation smart functions (rules) from
 // rule packages. A rule is only deployed when its code, configuration or
 // tests differ from the deployed rule, or when its last deployment failed
-// (--force always deploys).
+// (--replace always deploys).
 func (s *Syncer) SyncSmartFunctions(ctx context.Context, specs []SmartFunctionSpec) error {
 	for index, spec := range specs {
 		if spec.IsInline() {
@@ -168,7 +168,7 @@ func (s *Syncer) syncInlineSmartFunction(ctx context.Context, spec SmartFunction
 }
 
 // deploySmartFunction deploys a validated rule package when it differs from
-// the deployed rule (always with --force)
+// the deployed rule (always with --replace)
 func (s *Syncer) deploySmartFunction(ctx context.Context, spec SmartFunctionSpec, name, origin string, rule *dataprep.RulePackage) {
 	if s.DryRun {
 		// The package was built and validated locally, without API calls
@@ -178,7 +178,7 @@ func (s *Syncer) deploySmartFunction(ctx context.Context, spec SmartFunctionSpec
 
 	wait := dataprep.WaitOptions{Timeout: spec.waitTimeout()}
 	var result op.Result[jsonmodels.DataPrepRule]
-	if s.Force {
+	if s.Replace {
 		result = s.Client.DataPreparation.Rules.Deploy(ctx, name, dataprep.DeployOptions{Package: rule, Wait: wait})
 	} else {
 		result = s.Client.DataPreparation.Rules.Apply(ctx, name, dataprep.ApplyOptions{Package: rule, Wait: wait})

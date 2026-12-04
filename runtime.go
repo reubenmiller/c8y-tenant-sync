@@ -40,6 +40,12 @@ type Runtime struct {
 	CI string
 	// GitHubActions is set inside GitHub Actions (GITHUB_ACTIONS=true)
 	GitHubActions bool
+
+	// Force and Confirm are the go-c8y-cli force and confirm settings
+	// (EnvForce, EnvConfirm), and CIMode its CI mode (EnvCIMode)
+	Force   bool
+	Confirm bool
+	CIMode  bool
 }
 
 // EnvWorkers is the go-c8y-cli workers setting, which sets the number of
@@ -65,6 +71,9 @@ func runtimeFromLookup(lookup func(string) (string, bool)) Runtime {
 		AuthorizationHeader: strings.TrimSpace(header),
 		Workers:             strings.TrimSpace(workers),
 		NoProgress:          boolValue(EnvNoProgress),
+		Force:               boolValue(EnvForce),
+		Confirm:             boolValue(EnvConfirm),
+		CIMode:              boolValue(EnvCIMode),
 	}
 	if v, ok := lookup(EnvForceStderrTTY); ok {
 		if forced, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {

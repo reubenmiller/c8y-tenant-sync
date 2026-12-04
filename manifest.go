@@ -482,8 +482,8 @@ type MicroserviceSpec struct {
 
 	// Source provides the microservice binary (a single zip file). The
 	// microservice is created if missing, and the binary uploaded when the
-	// microservice has none or the source version differs (or with --force).
-	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the microservice binary (zip) comes from; must resolve to a single file. The microservice is created if missing, and the binary is uploaded when the microservice has no binary yet or the source version (from the filename or the GitHub release tag) differs from the microservice manifest.version (or on every run with --force)"`
+	// microservice has none or the source version differs (or with --replace).
+	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the microservice binary (zip) comes from; must resolve to a single file. The microservice is created if missing, and the binary is uploaded when the microservice has no binary yet or the source version (from the filename or the GitHub release tag) differs from the microservice manifest.version (or on every run with --replace)"`
 
 	// Manifest overrides fields of the cumulocity.json in the zip of the
 	// source. The binary is also uploaded again at the same version when the
@@ -1349,9 +1349,12 @@ type ConfigurationSpec struct {
 	// Filename is the name of the uploaded file for inline content
 	Filename string `yaml:"filename" json:"filename,omitempty" jsonschema:"description=Filename of the uploaded inline content (defaults to the name),example=mosquitto.conf"`
 
-	// Force replaces the configuration item and re-uploads its file on every
-	// run (like --force, but only for this entry)
-	Force bool `yaml:"force" json:"force,omitempty" jsonschema:"description=Replace the configuration item and re-upload its file on every run (like --force but only for this entry) so changed content is applied"`
+	// Replace replaces the configuration item and re-uploads its file on
+	// every run (like --replace, but only for this entry)
+	Replace bool `yaml:"replace" json:"replace,omitempty" jsonschema:"description=Replace the configuration item and re-upload its file on every run (like --replace but only for this entry) so changed content is applied"`
+
+	// Force is the former name of Replace, still read
+	Force bool `yaml:"force" json:"force,omitempty" jsonschema:"description=Deprecated: use replace (the same setting under its former name)"`
 
 	Source Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Where the configuration file comes from; without a source the entry declares a single configuration explicitly with name and url or inline content"`
 }

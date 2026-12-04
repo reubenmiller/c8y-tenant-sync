@@ -114,7 +114,6 @@ func TestRunFlagValidation(t *testing.T) {
 		"unknown section":   {"run", manifest, "--only", "nope"},
 		"concurrency range": {"run", manifest, "--concurrency", "0"},
 		"flag and argument": {"run", "--manifest", manifest, manifest},
-		"no -f shorthand":   {"run", "-f", manifest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cmd := newRootCmd()

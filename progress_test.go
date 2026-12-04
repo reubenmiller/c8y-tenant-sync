@@ -264,7 +264,7 @@ func TestProgressLiveViewShowsTheTargets(t *testing.T) {
 	text := ansiPattern.ReplaceAllString(string(out.Bytes()), "")
 	assert.Contains(t, text, "Tenants ")
 	assert.Regexp(t, `[0-3]/3`, text)
-	assert.Regexp(t, `t1 acme1\.example\.com +commands +1/1 sections +\d+s`, text)
+	assert.Regexp(t, `acme1\.example\.com +t1 +commands +[━─]* *1/1 +\d+s`, text)
 	assert.NotContains(t, text, "▶ ", "no start lines with the live view")
 	assert.NotContains(t, text, " done (", "no done lines with the live view")
 
@@ -296,7 +296,7 @@ func TestProgressLiveViewSingleTarget(t *testing.T) {
 	require.NoError(t, s.applyTargets(context.Background(), manifest, domainTargets(1), []string{SectionCommands}))
 
 	text := ansiPattern.ReplaceAllString(string(out.Bytes()), "")
-	assert.Regexp(t, `t1 acme1\.example\.com +commands +1/1 sections`, text)
+	assert.Regexp(t, `acme1\.example\.com +t1 +commands +[━─]* *1/1`, text)
 	assert.NotContains(t, text, "Tenants")
 	assert.NotContains(t, text, "tenant in")
 	assert.Contains(t, text, "🏢 Tenant: t1 (acme1.example.com)\n")
@@ -321,7 +321,8 @@ func TestProgressLiveViewTruncatesToTheWidth(t *testing.T) {
 			found = true
 			assert.LessOrEqual(t, runewidth.StringWidth(line), 60, line)
 			assert.Contains(t, line, "…", line)
-			assert.Contains(t, line, "1/1 sections", line)
+			assert.Contains(t, line, "1/1", line)
+			assert.Contains(t, line, "commands", line)
 		}
 	}
 	assert.True(t, found, text)
@@ -399,4 +400,77 @@ func TestRunGroupsTargetsInGitHubActions(t *testing.T) {
 	assert.Regexp(t, `(?m)^::group::✓ t1 \d+\.\ds$`, stdout)
 	assert.Regexp(t, `(?m)^::group::✓ t2 \d+\.\ds$`, stdout)
 	assert.Equal(t, 2, strings.Count(stdout, "::endgroup::"))
+}
+
+// The layout depends on the terminal width only: the section column fits
+// the longest section name on a wide terminal, and the bar goes first on a
+// narrow one
+func TestLiveLayoutFor(t *testing.T) {
+	wide := layoutFor(140)
+	assert.Equal(t, sectionNameWidth, wide.sectionWidth)
+	assert.Equal(t, len(SectionCertificateRevocations), sectionNameWidth, "the longest section name")
+	assert.True(t, wide.sectionBar)
+	assert.True(t, layoutFor(90).sectionBar)
+	assert.False(t, layoutFor(60).sectionBar)
+	for _, width := range []int{60, 90, 140} {
+		layout := layoutFor(width)
+		assert.Less(t, layout.fixed(), width, "room is left for the domain at width %d", width)
+	}
+}
+
+// The columns after the section don't move when targets run sections with
+// names of different lengths
+func TestLiveTargetColumnsHaveAFixedWidth(t *testing.T) {
+	var out lockedBuffer
+	view := newLiveView(&out, 120, true)
+	tracker := newProgressTracker(targetsPhaseTitle, 2, nil)
+	tracker.live = view.begin(tracker)
+	targets := domainTargets(2)
+	short := tracker.start(&targets[0])
+	long := tracker.start(&targets[1])
+	short.sectionStarted(SectionUsers, 3, 25)
+	long.sectionStarted(SectionCertificateRevocations, 4, 25)
+	time.Sleep(400 * time.Millisecond)
+	tracker.live.end()
+
+	text := ansiPattern.ReplaceAllString(string(out.Bytes()), "")
+	var shortLine, longLine string
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case strings.Contains(line, " users "):
+			shortLine = line
+		case strings.Contains(line, SectionCertificateRevocations):
+			longLine = line
+		}
+	}
+	require.NotEmpty(t, shortLine, text)
+	require.NotEmpty(t, longLine, text)
+	column := func(line, part string) int { return runewidth.StringWidth(line[:strings.Index(line, part)]) }
+	assert.Equal(t, column(shortLine, "3/25"), column(longLine, "4/25"), "the counts line up:\n%s\n%s", shortLine, longLine)
+}
+
+// A step shows a spinner with its title, and leaves its summary
+func TestLiveStep(t *testing.T) {
+	var out lockedBuffer
+	view := newLiveView(&out, 80, true)
+	done := view.step("Resolving 3 sources")
+	time.Sleep(300 * time.Millisecond)
+	done("Resolved 3 sources")
+	done("again")
+
+	text := ansiPattern.ReplaceAllString(string(out.Bytes()), "")
+	assert.Contains(t, text, "Resolving 3 sources")
+	assert.Regexp(t, `  ✓ Resolved 3 sources in \d+s\n$`, text)
+	assert.NotContains(t, text, "again", "done runs once")
+	assert.Nil(t, view.progress, "the line is gone")
+
+	(*liveView)(nil).step("nothing")("ignored")
+}
+
+// The microservices phase leaves a final line which names it
+func TestMicroservicesPhaseFinalLine(t *testing.T) {
+	snap := progressSnapshot{title: microservicesPhaseTitle, total: 10, done: 10, elapsed: 8 * time.Second}
+	assert.Equal(t, "✓ Microservices: 10 tenants in 8s", snap.finalLine())
+	snap.title = targetsPhaseTitle
+	assert.Equal(t, "✓ 10 tenants in 8s", snap.finalLine())
 }

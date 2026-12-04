@@ -482,7 +482,22 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		if spec != nil {
 			creds = spec.Credentials
 		}
+		pending := 0
+		for _, target := range targets {
+			if !target.Current && target.Auth == nil {
+				pending++
+			}
+		}
+		done := func(string) {}
+		if pending > 0 {
+			done = s.live.step(fmt.Sprintf("Preparing credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
+		}
 		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, s.retry.sections(only), creds))
+		if credErr == nil && pending > 0 {
+			done(fmt.Sprintf("Prepared credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
+		} else {
+			done("")
+		}
 		if release != nil {
 			defer func() {
 				// The run may have been interrupted (ctx cancelled): the
@@ -492,7 +507,10 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 				for i := range targets {
 					targets[i].Auth = nil
 				}
-				if releaseErr := release(releaseCtx); releaseErr != nil {
+				done := s.live.step("Removing the temporary credentials")
+				releaseErr := release(releaseCtx)
+				done("")
+				if releaseErr != nil {
 					fmt.Fprintf(os.Stderr, "⚠️  %s\n", releaseErr)
 					err = errors.Join(err, releaseErr)
 				}
@@ -519,7 +537,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 // targets already running finish (see forEachTarget).
 func (s *Syncer) applyTargets(ctx context.Context, manifest *Manifest, targets []Target, only []string) error {
 	limit := min(max(s.targetConcurrency, 1), len(targets))
-	phase := s.startPhase(ctx, "Tenants", len(targets), limit, true)
+	phase := s.startPhase(ctx, targetsPhaseTitle, len(targets), limit, true)
 	defer phase.end()
 	return forEachTarget(ctx, len(targets), limit, func(i int) error {
 		return s.runTarget(ctx, manifest, &targets[i], only, phase)
@@ -724,7 +742,7 @@ func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest
 	var mu sync.Mutex
 	applied := map[string]bool{}
 	limit := min(max(s.targetConcurrency, 1), len(pending))
-	phase := s.startPhase(ctx, "Microservices", len(pending), limit, false)
+	phase := s.startPhase(ctx, microservicesPhaseTitle, len(pending), limit, true)
 	defer phase.end()
 	err := forEachTarget(ctx, len(pending), limit, func(i int) error {
 		target := pending[i]

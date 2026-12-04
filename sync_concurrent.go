@@ -358,6 +358,8 @@ func (s *Syncer) prefetchSources(ctx context.Context, manifest *Manifest, only [
 	}
 	concurrency := min(max(s.targetConcurrency, 4), prefetchConcurrency)
 	started := time.Now()
+	total := len(downloads) + len(listings)
+	done := s.live.step(fmt.Sprintf("Resolving %d %s", total, plural(total, "source", "sources")))
 	var downloadFailures, listingFailures []PrefetchFailure
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -375,11 +377,17 @@ func (s *Syncer) prefetchSources(ctx context.Context, manifest *Manifest, only [
 		listingFailures = probe.Prefetch(ctx, listings, concurrency)
 	}()
 	wg.Wait()
+	failures := len(downloadFailures) + len(listingFailures)
+	if failures > 0 {
+		done("")
+	} else {
+		done(fmt.Sprintf("Resolved %d %s", total, plural(total, "source", "sources")))
+	}
 	out := s.output()
 	for _, failure := range append(downloadFailures, listingFailures...) {
 		fmt.Fprintf(out, "⚠️  Source can't be resolved, the entries which use it will fail: %s: %s\n", sourceLabel(failure.Source), failure.Err)
 	}
-	if s.Verbose {
+	if s.Verbose && s.live == nil {
 		fmt.Fprintf(out, "🔎 Resolved %d source(s) in %.1fs\n", len(downloads)+len(listings), time.Since(started).Seconds())
 	}
 }

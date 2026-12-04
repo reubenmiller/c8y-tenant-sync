@@ -94,6 +94,14 @@ func detectProgressMode(in progressInput) (ProgressMode, error) {
 	return ProgressLive, nil
 }
 
+// targetsPhaseTitle is the title of the phase which applies the targets,
+// and microservicesPhaseTitle the one of the phase which subscribes their
+// microservices before the credentials are created
+const (
+	targetsPhaseTitle       = "Tenants"
+	microservicesPhaseTitle = "Microservices"
+)
+
 // defaultHeartbeatInterval is the time between two heartbeat lines of
 // plain output while several targets run
 const defaultHeartbeatInterval = 30 * time.Second
@@ -271,7 +279,8 @@ func (snap progressSnapshot) heartbeatLine() string {
 }
 
 // finalLine is the line the live view leaves when a phase ends, e.g.
-// "✓ 12 tenants (1 failed) in 1m53s"
+// "✓ 12 tenants (1 failed) in 1m53s". A phase other than the targets
+// themselves is named first, e.g. "✓ Microservices: 12 tenants in 8s".
 func (snap progressSnapshot) finalLine() string {
 	symbol := "✓"
 	if snap.failed > 0 || snap.done < snap.total {
@@ -286,6 +295,9 @@ func (snap progressSnapshot) finalLine() string {
 		count = fmt.Sprintf("%d of %d %s", snap.done, snap.total, noun)
 	}
 	line := symbol + " " + count
+	if snap.title != "" && snap.title != targetsPhaseTitle {
+		line = symbol + " " + snap.title + ": " + count
+	}
 	if snap.failed > 0 {
 		line += fmt.Sprintf(" (%d failed)", snap.failed)
 	}
@@ -402,7 +414,7 @@ func (p *targetPhase) end() {
 		}
 		live.end()
 		if p.final && p.count > 1 {
-			live.view.printDirect(p.tracker.snapshot().finalLine() + "\n")
+			live.view.printDirect(live.view.finalLine(p.tracker.snapshot().finalLine()))
 		}
 	})
 }

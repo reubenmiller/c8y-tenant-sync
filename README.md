@@ -2383,15 +2383,17 @@ In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `
 
 The run shows its progress in one of two ways. Results and the blocks of the targets always go to stdout; the progress goes to stderr.
 
-- **Live view** (on a terminal). A status area at the bottom of the terminal, drawn with the same progress bars as go-c8y-cli, shows an overall bar and a line per running target with its domain, the section it runs, how many of its sections have run, and its elapsed time. The finished target blocks are printed above it. When the run ends, fails or is stopped with Ctrl+C, the status area is removed and a final line is left in its place:
+- **Live view** (on a terminal). A status area at the bottom of the terminal, drawn with the same progress library as go-c8y-cli (in color, unless `NO_COLOR` is set), shows an overall bar and a line per running target: its domain, its tenant ID, the section it runs, a bar and count of its sections, and its elapsed time. The columns have a fixed width, so they don't move as targets move from section to section; on a narrow terminal the section bar is left out and long domains and section names are shortened with …. The finished target blocks are printed above the status area. When the run ends, fails or is stopped with Ctrl+C, the status area is removed and a final line is left in its place:
 
   ```text
-   Tenants ██████████████░░░░░░░░░░  7/12  ✗ 1  ⏱ 1m42s
-   ⠹ t108 acme.example.com  software  5/21 sections  12s
-   ⠼ t109 beta.example.com  firmware  7/21 sections   9s
+    Tenants   ━━━━━━━━━━━━━━━━━━━─────────────   7/12   58%  ✗ 1 failed  1m42s
+    ⠹  tedge-dev02.preprod.c8y.io  t297258648  deviceProfiles   ━━━━━━━━──  23/25    35s
+    ⠼  tedge-dev10.preprod.c8y.io  t297258683  users            ━━━━━─────  15/25    20s
 
-  ✗ 12 tenants (1 failed) in 1m53s
+    ✗ 12 tenants (1 failed) in 1m53s
   ```
+
+  The steps which have no target lines show a spinner while they run and leave a line when they are done: resolving the sources, subscribing the microservices before the service users are created (`✓ Microservices: 12 tenants in 8s`), preparing the credentials of the targets, and removing the temporary credentials at the end.
 
   The live view is also used when the targets run one after another (`--workers 1`). With a single target it shows just the line of that target.
 

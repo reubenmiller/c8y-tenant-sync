@@ -336,8 +336,8 @@ func cloudsmithNameTerm(pattern string) string {
 	return "name:^" + pattern[:index]
 }
 
-// cloudsmithGet fetches a page of the Cloudsmith API and reports whether
-// there are more pages
+// cloudsmithGet fetches a page of the Cloudsmith API, once per run (see
+// cachedGet), and reports whether there are more pages
 func (r *SourceResolver) cloudsmithGet(endpoint string, target any) (bool, error) {
 	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -345,16 +345,18 @@ func (r *SourceResolver) cloudsmithGet(endpoint string, target any) (bool, error
 	}
 	req.Header.Set("Accept", "application/json")
 	slog.Debug("Listing Cloudsmith packages", "url", endpoint)
-	resp, err := r.HTTPClient.Do(req)
+	resp, err := r.cachedGet(req, "")
 	if err != nil {
 		return false, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body := resp.Body
+		if len(body) > 512 {
+			body = body[:512]
+		}
 		return false, fmt.Errorf("cloudsmith API returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
-	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {
+	if err := json.Unmarshal(resp.Body, target); err != nil {
 		return false, fmt.Errorf("invalid response from the cloudsmith API: %w", err)
 	}
 	page, _ := strconv.Atoi(resp.Header.Get("X-Pagination-Page"))

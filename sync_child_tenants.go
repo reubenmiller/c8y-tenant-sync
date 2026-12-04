@@ -99,10 +99,7 @@ func (s *Syncer) createChildTenant(ctx context.Context, spec ChildTenantSpec) {
 		return
 	}
 	tenantID := created.Data.ID()
-	if s.createdTenants == nil {
-		s.createdTenants = map[string]string{}
-	}
-	s.createdTenants[strings.ToLower(strings.TrimSpace(spec.Domain))] = tenantID
+	s.setCreatedTenant(strings.ToLower(strings.TrimSpace(spec.Domain)), tenantID)
 
 	details := []string{"created: " + tenantID}
 	if name, ok := s.generatedName(spec.AdminPass); ok {
@@ -189,7 +186,7 @@ func (s *Syncer) subscribeChildApplications(ctx context.Context, tenantID string
 		if _, ok := existing.find(name, ""); ok {
 			continue
 		}
-		selfLink, ok := s.appSelfLinks[name]
+		selfLink, ok := s.appSelfLink(name)
 		if !ok {
 			app := s.Client.Applications.Get(ctx, s.Client.Applications.ByName(name, ""))
 			if app.Err != nil {
@@ -202,7 +199,7 @@ func (s *Syncer) subscribeChildApplications(ctx context.Context, tenantID string
 			return subscribed, fmt.Errorf("subscribe %q: %w", name, subscriptionErrorHint(result.Err, tenantID))
 		}
 		// The subscriptions of the tenant changed: later sections list them again
-		delete(s.subscriptionCache, tenantID)
+		s.dropSubscriptions(tenantID)
 		if result.Status != op.StatusDuplicate {
 			subscribed = append(subscribed, name)
 		}
@@ -238,7 +235,7 @@ func (s *Syncer) unsubscribeUnlistedApplications(ctx context.Context, tenantID s
 			}
 			return append(unsubscribedDetail(unsubscribed), notes...), fmt.Errorf("unsubscribe %q: %w", app.Name, result.Err)
 		}
-		delete(s.subscriptionCache, tenantID)
+		s.dropSubscriptions(tenantID)
 		unsubscribed = append(unsubscribed, app.Name)
 	}
 	return append(unsubscribedDetail(unsubscribed), notes...), nil

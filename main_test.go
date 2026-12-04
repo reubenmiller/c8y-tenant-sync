@@ -9,10 +9,20 @@ import (
 )
 
 // TestMain clears the GitHub Actions variables, so runs in the tests never
-// append to the step summary of the CI job running them
+// append to the step summary of the CI job running them, and the other CI
+// variables and progress settings, so the runs in the tests choose the
+// same output locally and in CI
 func TestMain(m *testing.M) {
-	os.Unsetenv(EnvGitHubActions)
 	os.Unsetenv(EnvGitHubStepSummary)
+	for _, key := range ciVariables {
+		os.Unsetenv(key)
+	}
+	os.Unsetenv(EnvNoProgress)
+	// Plain output also when the tests run with stderr on a terminal
+	// (tests which need the live view set it themselves)
+	os.Setenv(EnvForceStderrTTY, "false")
+	// A workers setting of the shell running the tests must not apply
+	os.Unsetenv(EnvWorkers)
 	os.Exit(m.Run())
 }
 

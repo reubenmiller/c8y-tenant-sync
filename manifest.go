@@ -171,6 +171,23 @@ type TargetsSpec struct {
 	// Credentials configures how per-tenant credentials are obtained for
 	// tenants other than the current one
 	Credentials *TargetCredentials `yaml:"credentials" json:"credentials,omitempty" jsonschema:"description=How credentials for the other tenants are obtained (defaults to the serviceUser mode)"`
+
+	// Workers is the number of targets applied at the same time (nil: one
+	// after another). --workers (or C8Y_SETTINGS_DEFAULTS_WORKERS) overrides
+	// it.
+	Workers *int `yaml:"workers" json:"workers,omitempty" jsonschema:"description=Number of target tenants applied at the same time (default 1: one after another). Hooks of different targets may then run at the same time. The --workers flag of go-c8y-cli overrides it,minimum=1,maximum=20"`
+}
+
+// MaxWorkers is the highest accepted targets.workers and --workers
+const MaxWorkers = 20
+
+// WorkerCount returns the number of targets applied at the same time
+// (1 when not set)
+func (t *TargetsSpec) WorkerCount() int {
+	if t == nil || t.Workers == nil {
+		return 1
+	}
+	return *t.Workers
 }
 
 // IncludesCurrent reports whether the current tenant is part of the targets
@@ -245,6 +262,9 @@ func (t *TargetsSpec) Validate() error {
 	}
 	if t.Selector != nil && t.Selector.Domain == "" && t.Selector.Company == "" {
 		return fmt.Errorf("selector requires at least one of: domain, company")
+	}
+	if t.Workers != nil && (*t.Workers < 1 || *t.Workers > MaxWorkers) {
+		return fmt.Errorf("workers must be between 1 and %d, got %d", MaxWorkers, *t.Workers)
 	}
 	if t.Current != nil && !*t.Current && !t.HasRemoteSelection() {
 		return fmt.Errorf("no tenants selected: current is false and no other selection mode is set")

@@ -41,20 +41,21 @@ func archiveVersion(file ResolvedFile) string {
 // read from the source, an existing application is only re-uploaded with
 // --force.
 func (s *Syncer) ensureHostedApplication(ctx context.Context, spec ApplicationSpec) (string, bool) {
-	if selfLink, ok := s.appSelfLinks[spec.Name]; ok {
-		return selfLink, true
-	}
+	return s.ensureAppSelfLink(spec.Name, func() (string, bool) {
+		return s.createHostedApplication(ctx, spec)
+	})
+}
 
+// createHostedApplication is ensureHostedApplication for an application
+// which is not in the cache yet
+func (s *Syncer) createHostedApplication(ctx context.Context, spec ApplicationSpec) (string, bool) {
 	owner := s.baseTenant(ctx)
 	if owner == "" {
 		s.record(SectionApplications, spec.Name, ActionFailed, "lookup",
 			fmt.Errorf("could not read the tenant running the sync (the owner of the web application)"))
 		return "", false
 	}
-	if s.appOwners == nil {
-		s.appOwners = map[string]string{}
-	}
-	s.appOwners[spec.Name] = owner
+	s.setAppOwner(spec.Name, owner)
 	return s.ensureOwnedHostedApplication(ctx, spec, owner, spec.Name)
 }
 
@@ -152,10 +153,7 @@ func (s *Syncer) ensureOwnedHostedApplication(ctx context.Context, spec Applicat
 			}
 			changeNote = strings.Join(changes, "; ")
 			if renamedFrom != "" {
-				if s.appRenames == nil {
-					s.appRenames = map[string]string{}
-				}
-				s.appRenames[cacheKey] = renamedFrom
+				s.setAppRename(cacheKey, renamedFrom)
 			}
 		}
 

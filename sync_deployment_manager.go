@@ -46,7 +46,7 @@ func (s *Syncer) SyncDeploymentManager(ctx context.Context, spec *DeploymentMana
 	if !spec.active() {
 		return nil
 	}
-	fmt.Printf("🧪 %s: %s\n", SectionDeploymentManager, deploymentManagerPreviewNote)
+	fmt.Fprintf(s.output(), "🧪 %s: %s\n", SectionDeploymentManager, deploymentManagerPreviewNote)
 
 	reader := s.readClient()
 	if reader == nil {

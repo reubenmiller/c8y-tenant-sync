@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/jsonmodels"
+	"io"
 	"os"
 	"reflect"
 	"sort"
@@ -172,10 +172,35 @@ type Syncer struct {
 	// Targets overrides the manifest targets section (set from CLI flags)
 	Targets *TargetsSpec
 
+	// Verbose prints the lines of targets applied at the same time as they
+	// happen, prefixed with the tenant, instead of grouping them by target
+	// (set from --verbose and --debug)
+	Verbose bool
+
+	// GitHubActions wraps the output block of each finished target in a
+	// GitHub Actions group, with an error annotation for a failed target,
+	// when several targets are applied with plain output
+	GitHubActions bool
+
+	// HeartbeatInterval is the time between two heartbeat lines while
+	// several targets are applied with plain output (0: 30s)
+	HeartbeatInterval time.Duration
+
+	// live shows the progress of the targets as bars on the terminal (nil:
+	// plain output)
+	live *liveView
+
+	// targetConcurrency is the number of targets the run applies at the
+	// same time (targets.workers or --workers; 0 or 1: one
+	// after another)
+	targetConcurrency int
+
 	// WaitMode is the default wait.mode of the microservices uploaded in
 	// the run (set from --wait; empty means none)
 	WaitMode string
 
+	// Results are the results of the run. The per-target views record
+	// into the Results of the root Syncer.
 	Results []ChangeResult
 
 	// RetryFailed is how often the failed parts of a run are applied again
@@ -191,22 +216,11 @@ type Syncer struct {
 	// lastAttempt holds the results of the latest attempt only
 	lastAttempt []ChangeResult
 
-	// activeTarget is the tenant currently being applied
-	activeTarget *Target
-	// dryRunPending holds the objects a dry run would create in the active
-	// target, so later sections can refer to them (reset per target)
-	dryRunPending *dryRunPending
-	// roleDeletes are the inventory roles with state absent which the
-	// inventoryRoles section found; they are deleted after the users section
-	// (reset per target)
-	roleDeletes []roleDelete
-	// globalRoleDeletes are the global roles with state absent which the
-	// globalRoles section found; they are deleted after the inventory roles
-	// (reset per target)
-	globalRoleDeletes []globalRoleDelete
-	// deviceGroupDeletes are the device groups with state absent which the
-	// deviceGroups section found; they are deleted last (reset per target)
-	deviceGroupDeletes []deviceGroupDelete
+	// targetRun holds the fields which belong to the target being applied.
+	// Each target is applied by its own view of the Syncer (see forTarget),
+	// which has its own copy of them.
+	targetRun
+
 	// multiTarget is set when the run covers tenants other than the current
 	// one, enabling per-tenant labels in the output
 	multiTarget bool
@@ -214,55 +228,38 @@ type Syncer struct {
 	// microservices section already ran before their credentials were
 	// provisioned (see applyMicroservicesFirst)
 	microservicesApplied map[string]bool
-	// appSelfLinks caches application self links by name so create/upload
-	// only happens once when applying to multiple tenants
-	appSelfLinks map[string]string
-	// appOwners caches the owner tenant of applications by name
-	appOwners map[string]string
-	// appRenames holds the former name of the web applications renamed in
-	// this run (by the cache key of their self link)
-	appRenames map[string]string
-	// extensionsDone and appExtensionsDone hold the extensions uploaded and
-	// the applications whose extensions were installed, which happens once
-	// per run in the tenant running the sync (not once per target)
-	extensionsDone    map[string]bool
-	appExtensionsDone map[string]bool
-	// extensionCache is the catalog of the extensions the tenant can install
-	// (nil: not read yet, or changed since)
-	extensionCache []jsonmodels.UIPlugin
-	// subscriptionCache caches the subscribed applications by tenant ID
-	subscriptionCache map[string]subscriptions
 	// credentialsApplication is the credentials application named in the
 	// targets section, which mode exact never unsubscribes
 	credentialsApplication string
-	// baseTenantID is the tenant of the credentials running the sync
-	baseTenantID string
-	// featureOverrides caches the per-tenant feature toggle overrides by
-	// feature key (tenant ID -> active)
-	featureOverrides map[string]map[string]bool
 
-	// tenantSpecs are the child tenants of the manifest, and createdTenants
-	// the IDs of those created in this run by domain (lower case)
-	tenantSpecs    []ChildTenantSpec
-	createdTenants map[string]string
+	// tenantSpecs are the child tenants of the manifest
+	tenantSpecs []ChildTenantSpec
 
-	// microserviceWaits are the uploaded microservices to wait for, by
-	// name (once per run, not per target), and waitInterval the time
-	// between two readiness checks (default: defaultWaitInterval)
-	microserviceWaits map[string]*microserviceWait
-	waitInterval      time.Duration
+	// runCaches are the caches and the work done once per run, which all
+	// targets share. Only the root Syncer's copy is used: the views reach
+	// it through shared(), with the run lock held.
+	runCaches
 
-	// mu guards Results and the printed output: command groups record
-	// results from concurrent goroutines
-	mu sync.Mutex
+	// waitInterval is the time between two readiness checks of an uploaded
+	// microservice (default: defaultWaitInterval)
+	waitInterval time.Duration
+
+	// run is the state the root Syncer and its per-target views share: the
+	// lock which guards Results, the printed output and runCaches, and the
+	// keyed-once operations in progress (created on first use)
+	run *runState
 }
 
+// record records the result of an item and prints it to the output of the
+// target. It is safe for concurrent use.
 func (s *Syncer) record(section, item string, action Action, detail string, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	st := s.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	s.recordLocked(section, item, action, detail, err)
 }
 
+// recordLocked is record for a caller which holds the run lock
 func (s *Syncer) recordLocked(section, item string, action Action, detail string, err error) {
 	if err != nil {
 		action = ActionFailed
@@ -283,12 +280,14 @@ func (s *Syncer) recordLocked(section, item string, action Action, detail string
 		Detail:  detail,
 		Err:     err,
 	}
-	s.Results = append(s.Results, result)
-	printResult(result)
+	root := s.state().root
+	root.Results = append(root.Results, result)
+	s.lastResult = len(root.Results) - 1
+	printResult(s.output(), result)
 }
 
-// printResult prints a result line to the console
-func printResult(result ChangeResult) {
+// printResult prints a result line to w
+func printResult(w io.Writer, result ChangeResult) {
 	action, section, detail, err := result.Action, result.Section, result.Detail, result.Err
 	symbol := map[Action]string{
 		ActionCreated:   "✚",
@@ -308,7 +307,7 @@ func printResult(result ChangeResult) {
 	if err != nil {
 		line += ": " + err.Error()
 	}
-	fmt.Println(line)
+	fmt.Fprintln(w, line)
 }
 
 // syncMeta returns the bookkeeping fragment attached to created/updated
@@ -428,7 +427,9 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		s.credentialsApplication = strings.TrimSpace(spec.Credentials.Application)
 	}
 	if s.retry.appliesTenants(only) {
+		started := time.Now()
 		err := s.applyChildTenants(ctx, manifest)
+		s.recordSectionTime("", SectionTenants, time.Since(started))
 		s.attempt.tenantsDone(err)
 		if err != nil {
 			return err
@@ -444,6 +445,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	if spec == nil {
 		spec = manifest.Targets
 	}
+	s.targetConcurrency = spec.WorkerCount()
 
 	var targets []Target
 	if s.DryRun {
@@ -463,6 +465,13 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	targets = s.retry.selectTargets(targets)
 	s.attempt.targetsResolved(targets)
 
+	// Every source of the sections to apply is resolved once, up front:
+	// the targets then find them in the cache, and a source which can't
+	// be resolved shows up before any target is changed
+	if len(targets) > 0 {
+		s.prefetchSources(ctx, manifest, s.retry.sections(only))
+	}
+
 	s.microservicesApplied = nil
 	if !s.DryRun && len(targets) > 0 {
 		if err := s.applyMicroservicesFirst(ctx, manifest, targets, only); err != nil {
@@ -473,7 +482,22 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		if spec != nil {
 			creds = spec.Credentials
 		}
+		pending := 0
+		for _, target := range targets {
+			if !target.Current && target.Auth == nil {
+				pending++
+			}
+		}
+		done := func(string) {}
+		if pending > 0 {
+			done = s.live.step(fmt.Sprintf("Preparing credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
+		}
 		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, s.retry.sections(only), creds))
+		if credErr == nil && pending > 0 {
+			done(fmt.Sprintf("Prepared credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
+		} else {
+			done("")
+		}
 		if release != nil {
 			defer func() {
 				// The run may have been interrupted (ctx cancelled): the
@@ -483,7 +507,10 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 				for i := range targets {
 					targets[i].Auth = nil
 				}
-				if releaseErr := release(releaseCtx); releaseErr != nil {
+				done := s.live.step("Removing the temporary credentials")
+				releaseErr := release(releaseCtx)
+				done("")
+				if releaseErr != nil {
 					fmt.Fprintf(os.Stderr, "⚠️  %s\n", releaseErr)
 					err = errors.Join(err, releaseErr)
 				}
@@ -494,24 +521,56 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		}
 	}
 
-	for i := range targets {
-		s.activeTarget = &targets[i]
-		targetCtx := ctx
-		if targets[i].Auth != nil {
-			targetCtx = api.WithAuth(ctx, *targets[i].Auth)
-		}
-		if s.multiTarget {
-			fmt.Printf("\n🏢 Tenant: %s\n", targets[i].Description())
-		}
-		if err := s.applyTarget(targetCtx, ctx, manifest, s.retry.targetSections(targets[i].Label(), only)); err != nil {
-			// The microservices uploaded so far are still waited for,
-			// so the report tells whether they started
-			s.WaitForMicroservices(ctx)
-			return err
-		}
+	if err := s.applyTargets(ctx, manifest, targets, only); err != nil {
+		// The microservices uploaded so far are still waited for, so the
+		// report tells whether they started
+		s.WaitForMicroservices(ctx)
+		return err
 	}
 	s.WaitForMicroservices(ctx)
 	return nil
+}
+
+// applyTargets applies the manifest to the targets with a pool of
+// targetConcurrency workers (one after another by default). A failed target
+// stops only itself, but no further targets are started after it; the
+// targets already running finish (see forEachTarget).
+func (s *Syncer) applyTargets(ctx context.Context, manifest *Manifest, targets []Target, only []string) error {
+	limit := min(max(s.targetConcurrency, 1), len(targets))
+	phase := s.startPhase(ctx, targetsPhaseTitle, len(targets), limit, true)
+	defer phase.end()
+	return forEachTarget(ctx, len(targets), limit, func(i int) error {
+		return s.runTarget(ctx, manifest, &targets[i], only, phase)
+	})
+}
+
+// runTarget applies the manifest to one target through its own view of the
+// Syncer, which shares the run state (results, caches) with the other
+// targets. When other targets of the phase are applied at the same time,
+// the output of the target is grouped (or prefixed, see withTargetOutput)
+// and its error names the tenant.
+func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Target, only []string, phase *targetPhase) error {
+	view := s.forTarget(target)
+	concurrent := phase.concurrent()
+	if concurrent {
+		// Log lines (on stderr) are not grouped with the output of the
+		// target, so they name its tenant
+		ctx = withTargetLabel(ctx, target.Label())
+	}
+	targetCtx := ctx
+	if target.Auth != nil {
+		targetCtx = api.WithAuth(ctx, *target.Auth)
+	}
+	return s.withTargetOutput(view, phase, func() error {
+		if s.multiTarget {
+			fmt.Fprintf(view.output(), "\n🏢 Tenant: %s\n", target.Description())
+		}
+		err := view.applyTarget(targetCtx, ctx, manifest, s.retry.targetSections(target.Label(), only))
+		if err != nil && concurrent {
+			err = fmt.Errorf("%s: %w", target.Label(), err)
+		}
+		return err
+	})
 }
 
 // applyTarget runs the pre hooks, all requested sections of the manifest in
@@ -523,6 +582,13 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 // of the current tenant (used by the sections that address the target tenant
 // by ID from the parent).
 func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, only []string) error {
+	label := ""
+	if s.activeTarget != nil {
+		label = s.activeTarget.Label()
+	}
+	started := time.Now()
+	defer func() { s.recordTargetTime(label, time.Since(started)) }()
+
 	s.dryRunPending = nil
 	s.roleDeletes = nil
 	s.globalRoleDeletes = nil
@@ -534,15 +600,9 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 	// Post hooks run even when a section fails, so cleanup-style hooks
 	// always get a chance to execute
 	defer s.runHooks(ctx, "post", manifest.Hooks.Post)
-	for _, section := range SectionOrder {
-		if section == SectionTenants || !sectionEnabled(only, section) {
-			// The tenants section runs once before the targets (see Apply)
-			continue
-		}
-		if section == SectionMicroservices && s.activeTarget != nil && s.microservicesApplied[s.activeTarget.Label()] {
-			// It ran before the target's credentials were provisioned
-			continue
-		}
+	sections := s.targetSectionOrder(only)
+	for i, section := range sections {
+		s.progress.sectionStarted(section, i+1, len(sections))
 
 		// Section hooks run around the section (and only when the section
 		// itself runs). Like the global hooks, a failing pre hook aborts and
@@ -552,6 +612,7 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 			return err
 		}
 
+		sectionStarted := time.Now()
 		var err error
 		switch section {
 		case SectionTenantOptions:
@@ -618,6 +679,7 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 		}
 
 		s.runHooks(ctx, "sections."+section+".post", sectionHooks.Post)
+		s.recordSectionTime(label, section, time.Since(sectionStarted))
 		s.attempt.sectionDone(s.activeTarget, section, err)
 
 		if err != nil {
@@ -625,6 +687,24 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 		}
 	}
 	return nil
+}
+
+// targetSectionOrder returns the sections applyTarget runs for the active
+// target, in order
+func (s *Syncer) targetSectionOrder(only []string) []string {
+	var sections []string
+	for _, section := range SectionOrder {
+		if section == SectionTenants || !sectionEnabled(only, section) {
+			// The tenants section runs once before the targets (see Apply)
+			continue
+		}
+		if section == SectionMicroservices && s.activeTarget != nil && s.microservicesApplied[s.activeTarget.Label()] {
+			// It ran before the target's credentials were provisioned
+			continue
+		}
+		sections = append(sections, section)
+	}
+	return sections
 }
 
 // applyMicroservicesFirst runs the microservices section for every target
@@ -640,8 +720,8 @@ func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest
 	if len(manifest.Microservices) == 0 {
 		return nil
 	}
-	defer func() { s.activeTarget = nil }()
-	announced := false
+	// The targets which need the section run first
+	var pending []*Target
 	for i := range targets {
 		target := &targets[i]
 		if target.Current || target.Auth != nil {
@@ -650,30 +730,62 @@ func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest
 		if !sectionEnabled(s.retry.targetSections(target.Label(), only), SectionMicroservices) {
 			continue
 		}
-		if !announced {
-			fmt.Printf("\n🧩 Subscribing microservices before creating the service users (they may define roles the service users need)\n")
-			announced = true
+		pending = append(pending, target)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	fmt.Fprintf(s.output(), "\n🧩 Subscribing microservices before creating the service users (they may define roles the service users need)\n")
+
+	// The microservices are uploaded once (see ensureAppSelfLink); the
+	// subscriptions of the targets run with the target concurrency
+	var mu sync.Mutex
+	applied := map[string]bool{}
+	limit := min(max(s.targetConcurrency, 1), len(pending))
+	phase := s.startPhase(ctx, microservicesPhaseTitle, len(pending), limit, true)
+	defer phase.end()
+	err := forEachTarget(ctx, len(pending), limit, func(i int) error {
+		target := pending[i]
+		view := s.forTarget(target)
+		err := s.withTargetOutput(view, phase, func() error {
+			if s.multiTarget {
+				fmt.Fprintf(view.output(), "\n🏢 Tenant: %s\n", target.Description())
+			}
+			view.progress.sectionStarted(SectionMicroservices, 1, 1)
+			started := time.Now()
+			sectionHooks := manifest.Hooks.Sections[SectionMicroservices]
+			if err := view.runHooks(ctx, "sections."+SectionMicroservices+".pre", sectionHooks.Pre); err != nil {
+				return err
+			}
+			err := view.SyncMicroservices(ctx, manifest.Microservices)
+			view.runHooks(ctx, "sections."+SectionMicroservices+".post", sectionHooks.Post)
+			elapsed := time.Since(started)
+			s.recordSectionTime(target.Label(), SectionMicroservices, elapsed)
+			s.recordTargetTime(target.Label(), elapsed)
+			s.attempt.sectionDone(target, SectionMicroservices, err)
+			if err != nil {
+				return fmt.Errorf("%s: %w", SectionMicroservices, err)
+			}
+			mu.Lock()
+			applied[target.Label()] = true
+			mu.Unlock()
+			return nil
+		})
+		if err != nil && limit > 1 {
+			err = fmt.Errorf("%s: %w", target.Label(), err)
 		}
-		s.activeTarget = target
-		if s.multiTarget {
-			fmt.Printf("\n🏢 Tenant: %s\n", target.Description())
-		}
-		sectionHooks := manifest.Hooks.Sections[SectionMicroservices]
-		if err := s.runHooks(ctx, "sections."+SectionMicroservices+".pre", sectionHooks.Pre); err != nil {
-			return err
-		}
-		err := s.SyncMicroservices(ctx, manifest.Microservices)
-		s.runHooks(ctx, "sections."+SectionMicroservices+".post", sectionHooks.Post)
-		s.attempt.sectionDone(target, SectionMicroservices, err)
-		if err != nil {
-			return fmt.Errorf("%s: %w", SectionMicroservices, err)
-		}
+		return err
+	})
+	phase.end()
+	if len(applied) > 0 {
 		if s.microservicesApplied == nil {
 			s.microservicesApplied = map[string]bool{}
 		}
-		s.microservicesApplied[target.Label()] = true
+		for label := range applied {
+			s.microservicesApplied[label] = true
+		}
 	}
-	return nil
+	return err
 }
 
 // applyChildTenants runs the tenants section with its section hooks. It runs

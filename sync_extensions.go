@@ -23,31 +23,33 @@ import (
 // once per run, not once per target.
 func (s *Syncer) SyncExtensions(ctx context.Context, specs []ExtensionSpec) error {
 	for _, spec := range specs {
-		if s.extensionsDone[spec.Name] {
-			continue
-		}
-		if s.extensionsDone == nil {
-			s.extensionsDone = map[string]bool{}
-		}
-		s.extensionsDone[spec.Name] = true
-
-		if s.DryRun {
-			detail := "create if missing, upload the source version if it is not on the extension yet"
-			if tags := spec.tagsOrDefault(); len(tags) > 0 || spec.WebSdkStableTag {
-				if spec.WebSdkStableTag {
-					tags = append(slices.Clone(tags), "<web SDK major>-stable")
-				}
-				detail += ", move the tags " + strings.Join(tags, ", ") + " to it"
-			}
-			if spec.Availability != "" {
-				detail += ", availability " + spec.Availability
-			}
-			s.record(SectionExtensions, spec.Name, ActionPlanned, detail, nil)
-			continue
-		}
-		s.ensureExtension(ctx, spec)
+		// Another target applying the extension at the same time waits
+		// until it is uploaded
+		s.onceForKey("extension", spec.Name, func(root *Syncer) *map[string]bool { return &root.extensionsDone }, func() {
+			s.syncExtension(ctx, spec)
+		})
 	}
 	return nil
+}
+
+// syncExtension applies one extension of the extensions section (once per
+// run)
+func (s *Syncer) syncExtension(ctx context.Context, spec ExtensionSpec) {
+	if s.DryRun {
+		detail := "create if missing, upload the source version if it is not on the extension yet"
+		if tags := spec.tagsOrDefault(); len(tags) > 0 || spec.WebSdkStableTag {
+			if spec.WebSdkStableTag {
+				tags = append(slices.Clone(tags), "<web SDK major>-stable")
+			}
+			detail += ", move the tags " + strings.Join(tags, ", ") + " to it"
+		}
+		if spec.Availability != "" {
+			detail += ", availability " + spec.Availability
+		}
+		s.record(SectionExtensions, spec.Name, ActionPlanned, detail, nil)
+		return
+	}
+	s.ensureExtension(ctx, spec)
 }
 
 // ensureExtension creates the extension when missing and uploads the source
@@ -159,7 +161,7 @@ func (s *Syncer) ensureExtension(ctx context.Context, spec ExtensionSpec) {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "read "+files[0].Filename, err)
 		return
 	}
-	s.extensionCache = nil // the extension or its versions change
+	s.invalidateExtensionCatalog() // the extension or its versions change
 	upload := s.Client.Applications.Versions.CreateFromFile(ctx, appID, files[0].Path, version, tags)
 	if upload.Err != nil {
 		s.record(SectionExtensions, spec.Name, ActionFailed, "upload version "+version, upload.Err)
@@ -210,10 +212,42 @@ func (s *Syncer) recordExtensionSourceError(spec ExtensionSpec, err error) {
 // extensionCatalog lists the extensions the tenant can install: its own and
 // the shared ones. The list is read once and read again after an extension
 // was created or uploaded.
-func (s *Syncer) extensionCatalog(ctx context.Context) ([]jsonmodels.UIPlugin, error) {
-	if s.extensionCache != nil {
-		return s.extensionCache, nil
+func (s *Syncer) extensionCatalog(ctx context.Context) (catalog []jsonmodels.UIPlugin, err error) {
+	if own := s.targetCatalog; own != nil {
+		// The catalog of the target tenant, read for this target only
+		if own.plugins == nil {
+			if own.plugins, err = s.readExtensionCatalog(ctx); err != nil {
+				return nil, err
+			}
+		}
+		return own.plugins, nil
 	}
+
+	// Targets which need the catalog at the same time wait for one read
+	st := s.state()
+	st.once("extensionCatalog", func() bool {
+		catalog = st.root.extensionCache
+		return catalog != nil
+	}, func() {
+		st.mu.Lock()
+		generation := st.catalogGeneration
+		st.mu.Unlock()
+		catalog, err = s.readExtensionCatalog(ctx)
+		if err != nil {
+			return
+		}
+		st.mu.Lock()
+		if st.catalogGeneration == generation {
+			st.root.extensionCache = catalog
+		}
+		st.mu.Unlock()
+	})
+	return catalog, err
+}
+
+// readExtensionCatalog reads the extensions the tenant of ctx can install:
+// its own and the shared ones
+func (s *Syncer) readExtensionCatalog(ctx context.Context) ([]jsonmodels.UIPlugin, error) {
 	catalog := []jsonmodels.UIPlugin{}
 	seen := map[string]bool{}
 	for _, opt := range []plugins.ListOptions{
@@ -231,7 +265,6 @@ func (s *Syncer) extensionCatalog(ctx context.Context) ([]jsonmodels.UIPlugin, e
 			}
 		}
 	}
-	s.extensionCache = catalog
 	return catalog, nil
 }
 
@@ -299,7 +332,7 @@ func (s *Syncer) syncExtensionAvailability(ctx context.Context, spec ExtensionSp
 	if spec.Availability == "" || current == spec.Availability {
 		return "", nil
 	}
-	s.extensionCache = nil
+	s.invalidateExtensionCatalog()
 	if result := s.Client.UIPlugins.Update(ctx, plugin.ID(), &plugins.Plugin{Availability: spec.Availability}); result.Err != nil {
 		return "", result.Err
 	}
@@ -364,7 +397,7 @@ func (s *Syncer) recordUploadedExtension(ctx context.Context, spec ExtensionSpec
 		s.record(SectionExtensions, spec.Name, ActionFailed, detail, fmt.Errorf("no binary found for version %s to activate", active))
 		return
 	}
-	s.extensionCache = nil
+	s.invalidateExtensionCatalog()
 	if result := s.Client.UIPlugins.Activate(ctx, plugin.ID(), binaryID); result.Err != nil {
 		s.record(SectionExtensions, spec.Name, ActionFailed, detail+"; activate version "+active, result.Err)
 		return
@@ -440,7 +473,7 @@ func (s *Syncer) alignExtensionTags(ctx context.Context, plugin jsonmodels.UIPlu
 		return "", false, nil
 	}
 
-	s.extensionCache = nil // the tags of the versions change
+	s.invalidateExtensionCatalog() // the tags of the versions change
 	removed := ""
 	untag := func(changes []tagChange) error {
 		for _, c := range changes {
@@ -593,14 +626,15 @@ func (s *Syncer) syncApplicationExtensions(ctx context.Context, spec Application
 // application owned by the owner tenant (the tenant running the sync when
 // empty), once per doneKey
 func (s *Syncer) syncOwnedApplicationExtensions(ctx context.Context, spec ApplicationSpec, owner, doneKey string) {
-	if s.appExtensionsDone[doneKey] {
-		return
-	}
-	if s.appExtensionsDone == nil {
-		s.appExtensionsDone = map[string]bool{}
-	}
-	s.appExtensionsDone[doneKey] = true
+	s.onceForKey("applicationExtensions", doneKey, func(root *Syncer) *map[string]bool { return &root.appExtensionsDone }, func() {
+		s.installApplicationExtensions(ctx, spec, owner)
+	})
+}
 
+// installApplicationExtensions installs the extensions into the web
+// application owned by the owner tenant (the tenant running the sync when
+// empty)
+func (s *Syncer) installApplicationExtensions(ctx context.Context, spec ApplicationSpec, owner string) {
 	item := func(ext ApplicationExtensionSpec) string { return spec.Name + "/" + ext.Name }
 	// unlistedItem reports the extensions which are not listed (mode exact)
 	unlistedItem := spec.Name + "/extensions"

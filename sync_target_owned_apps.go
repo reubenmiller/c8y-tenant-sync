@@ -40,9 +40,8 @@ func (s *Syncer) syncTargetOwnedApplications(ctx context.Context, specs []Applic
 
 	// The extension catalog is the one of the target tenant: read it again
 	// for every target and keep the catalog of the tenant running the sync
-	saved := s.extensionCache
-	s.extensionCache = nil
-	defer func() { s.extensionCache = saved }()
+	s.targetCatalog = &extensionCatalogCache{}
+	defer func() { s.targetCatalog = nil }()
 
 	for _, spec := range specs {
 		key := tenantID + "/" + spec.Name

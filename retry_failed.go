@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -123,6 +124,9 @@ func (p *retryPlan) isFinal(label, section, item string) bool {
 
 // attemptState records how far an attempt of a run got
 type attemptState struct {
+	// mu guards sections, which the targets of an attempt record into
+	mu sync.Mutex
+
 	// tenantsRan is set once the tenants section ran, and tenantsErr is the
 	// error which stopped it
 	tenantsRan bool
@@ -157,6 +161,8 @@ func (a *attemptState) sectionDone(target *Target, section string, err error) {
 	if a == nil || target == nil {
 		return
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.sections == nil {
 		a.sections = map[string]map[string]error{}
 	}
@@ -197,6 +203,11 @@ func (s *Syncer) ApplyWithRetries(ctx context.Context, manifest *Manifest, only 
 		case <-time.After(delay):
 		}
 		s.resetRunCaches()
+		if s.Resolver != nil {
+			// Failed source lookups are sent again (successful ones and a
+			// rate limit still in force stay cached)
+			s.Resolver.ForgetFailures()
+		}
 		err = s.applyAttempt(ctx, manifest, only, plan)
 	}
 	return err
@@ -227,13 +238,18 @@ func (s *Syncer) retryDelay(retry int) time.Duration {
 // resetRunCaches drops what earlier attempts learned about the tenant, and
 // the work marked as done once per run, so a retry reads the tenant again
 func (s *Syncer) resetRunCaches() {
-	s.extensionsDone = nil
-	s.appExtensionsDone = nil
-	s.extensionCache = nil
-	s.subscriptionCache = nil
-	s.featureOverrides = nil
-	s.appOwners = nil
-	s.microserviceWaits = nil
+	st := s.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	root := st.root
+	root.extensionsDone = nil
+	root.appExtensionsDone = nil
+	root.extensionCache = nil
+	root.subscriptionCache = nil
+	root.featureOverrides = nil
+	root.appOwners = nil
+	root.microserviceWaits = nil
+	st.catalogGeneration++
 }
 
 // nextRetry works out what the next attempt applies from the last one, or

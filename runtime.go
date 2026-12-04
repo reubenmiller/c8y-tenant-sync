@@ -23,7 +23,28 @@ type Runtime struct {
 	// c8y does not pass the session password to extensions, so it is used
 	// when the session has no token
 	AuthorizationHeader string
+	// Workers is the go-c8y-cli workers setting (C8Y_SETTINGS_DEFAULTS_WORKERS),
+	// as given (empty when not set)
+	Workers string
+
+	// ForceStderrTTY is the go-c8y-cli override of the terminal check of
+	// stderr (C8Y_FORCE_STDERR_TTY; nil when not set or not a boolean)
+	ForceStderrTTY *bool
+	// NoProgress is the go-c8y-cli noProgress setting
+	// (C8Y_SETTINGS_DEFAULTS_NOPROGRESS)
+	NoProgress bool
+	// Term is the TERM variable
+	Term string
+	// CI is the name of the first CI variable which marks a CI job (empty
+	// outside CI, see ciVariables)
+	CI string
+	// GitHubActions is set inside GitHub Actions (GITHUB_ACTIONS=true)
+	GitHubActions bool
 }
+
+// EnvWorkers is the go-c8y-cli workers setting, which sets the number of
+// targets applied at the same time when --workers is not given
+const EnvWorkers = "C8Y_SETTINGS_DEFAULTS_WORKERS"
 
 // RuntimeFromEnv reads the go-c8y-cli runtime context from the environment
 func RuntimeFromEnv() Runtime {
@@ -37,11 +58,30 @@ func runtimeFromLookup(lookup func(string) (string, bool)) Runtime {
 		return b
 	}
 	header, _ := lookup("C8Y_HEADER_AUTHORIZATION")
-	return Runtime{
+	workers, _ := lookup(EnvWorkers)
+	runtime := Runtime{
 		DryRun:              boolValue("C8Y_SETTINGS_DEFAULTS_DRY"),
 		Insecure:            boolValue("C8Y_SETTINGS_DEFAULTS_INSECURE"),
 		AuthorizationHeader: strings.TrimSpace(header),
+		Workers:             strings.TrimSpace(workers),
+		NoProgress:          boolValue(EnvNoProgress),
 	}
+	if v, ok := lookup(EnvForceStderrTTY); ok {
+		if forced, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			runtime.ForceStderrTTY = &forced
+		}
+	}
+	runtime.Term, _ = lookup("TERM")
+	for _, key := range ciVariables {
+		if v, ok := lookup(key); ok && ciValue(v) {
+			runtime.CI = key
+			break
+		}
+	}
+	if v, _ := lookup(EnvGitHubActions); strings.TrimSpace(v) == "true" {
+		runtime.GitHubActions = true
+	}
+	return runtime
 }
 
 // NewClient creates a Cumulocity client for the active session. The C8Y_*

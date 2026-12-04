@@ -73,14 +73,15 @@ func (s *Syncer) runCommandGroup(ctx context.Context, group CommandGroupSpec, st
 
 		// Record and print the output under one lock so the lines of
 		// concurrent groups don't interleave
-		s.mu.Lock()
+		st := s.state()
+		st.mu.Lock()
 		s.recordLocked(SectionCommands, commandItem(group, i), ActionExecuted, action, nil)
 		if trimmed := strings.TrimSpace(string(output)); trimmed != "" {
 			for line := range strings.SplitSeq(trimmed, "\n") {
-				fmt.Printf("      %s\n", line)
+				fmt.Fprintf(s.output(), "      %s\n", line)
 			}
 		}
-		s.mu.Unlock()
+		st.mu.Unlock()
 	}
 }
 

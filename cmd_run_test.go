@@ -51,11 +51,11 @@ func TestMergeTargetOverrides(t *testing.T) {
 	}
 
 	t.Run("no overrides keeps the manifest untouched", func(t *testing.T) {
-		assert.Nil(t, mergeTargetOverrides(manifestSpec, nil, ""))
+		assert.Nil(t, mergeTargetOverrides(manifestSpec, nil, "", nil))
 	})
 
 	t.Run("flags replace the selection but keep manifest credentials", func(t *testing.T) {
-		spec := mergeTargetOverrides(manifestSpec, &TargetsSpec{Tenants: []string{"t1"}}, "")
+		spec := mergeTargetOverrides(manifestSpec, &TargetsSpec{Tenants: []string{"t1"}}, "", nil)
 		require.NotNil(t, spec)
 		assert.False(t, spec.AllChildren)
 		assert.Equal(t, []string{"t1"}, spec.Tenants)
@@ -63,7 +63,7 @@ func TestMergeTargetOverrides(t *testing.T) {
 	})
 
 	t.Run("credentials mode overrides the manifest without mutating it", func(t *testing.T) {
-		spec := mergeTargetOverrides(manifestSpec, nil, CredentialsModeServiceUser)
+		spec := mergeTargetOverrides(manifestSpec, nil, CredentialsModeServiceUser, nil)
 		require.NotNil(t, spec)
 		assert.True(t, spec.AllChildren)
 		assert.Equal(t, CredentialsModeServiceUser, spec.CredentialsMode())
@@ -73,7 +73,7 @@ func TestMergeTargetOverrides(t *testing.T) {
 	})
 
 	t.Run("credentials mode alone with no manifest targets", func(t *testing.T) {
-		spec := mergeTargetOverrides(nil, nil, CredentialsModeSessions)
+		spec := mergeTargetOverrides(nil, nil, CredentialsModeSessions, nil)
 		require.NotNil(t, spec)
 		assert.Equal(t, CredentialsModeSessions, spec.CredentialsMode())
 		assert.True(t, spec.IncludesCurrent())

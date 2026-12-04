@@ -46,7 +46,7 @@ func (s *Syncer) runHooks(ctx context.Context, stage string, hooks []HookSpec) e
 		s.record("hooks", item, ActionExecuted, hook.Run, nil)
 		if trimmed := strings.TrimSpace(string(output)); trimmed != "" {
 			for _, line := range strings.Split(trimmed, "\n") {
-				fmt.Printf("      %s\n", line)
+				fmt.Fprintf(s.output(), "      %s\n", line)
 			}
 		}
 	}

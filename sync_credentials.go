@@ -199,16 +199,32 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		}
 	}
 
-	// Subscribe the placeholder to every target tenant (409 = already subscribed)
+	// Subscribe the placeholder to every target tenant (409 = already
+	// subscribed), as many tenants at a time as targets are applied
+	var pending []string
 	for _, target := range targets {
 		if target.Current || target.Auth != nil {
 			continue
 		}
-		result := s.Client.Microservices.Subscribe(ctx, target.TenantID, selfLink)
+		pending = append(pending, target.TenantID)
+	}
+	done := make([]bool, len(pending))
+	subscribeErr := forEachTarget(ctx, len(pending), min(max(s.targetConcurrency, 1), len(pending)), func(i int) error {
+		result := s.Client.Microservices.Subscribe(ctx, pending[i], selfLink)
 		if result.Err != nil {
-			return release, fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, target.TenantID, result.Err)
+			return fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, pending[i], result.Err)
 		}
-		subscribed = append(subscribed, target.TenantID)
+		done[i] = true
+		return nil
+	})
+	// The tenants subscribed before an error are unsubscribed on release
+	for i, tenantID := range pending {
+		if done[i] {
+			subscribed = append(subscribed, tenantID)
+		}
+	}
+	if subscribeErr != nil {
+		return release, subscribeErr
 	}
 
 	// Fetch the per-tenant service users via the application bootstrap user

@@ -35,8 +35,13 @@ type microserviceWait struct {
 	result int
 
 	// started is set once the microservice is subscribed (it doesn't run
-	// before), and done once it was waited for
+	// before), and done once it was waited for (both guarded by the run
+	// lock)
 	started, done bool
+	// awaited is closed once a blocking wait ended, so other targets which
+	// subscribe the microservice at the same time wait for it too (nil for
+	// a deferred wait)
+	awaited chan struct{}
 }
 
 // waitMode returns the wait mode of an entry: its own, else the default of
@@ -66,7 +71,7 @@ func (s *Syncer) plannedWait(entry appEntry) string {
 }
 
 // registerWait records an uploaded microservice to wait for, when its entry
-// waits. The upload result is the last result recorded.
+// waits. The upload result is the last result recorded by s.
 func (s *Syncer) registerWait(entry appEntry, w microserviceWait) {
 	mode := s.waitMode(entry)
 	if mode == WaitModeNone {
@@ -76,24 +81,46 @@ func (s *Syncer) registerWait(entry appEntry, w microserviceWait) {
 	w.timeout = entry.wait.timeout()
 	w.rollback = entry.wait.rollback()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	w.result = len(s.Results) - 1
-	if s.microserviceWaits == nil {
-		s.microserviceWaits = map[string]*microserviceWait{}
-	}
-	s.microserviceWaits[entry.name] = &w
+	s.locked(func(root *Syncer) {
+		w.result = s.lastResult
+		if root.microserviceWaits == nil {
+			root.microserviceWaits = map[string]*microserviceWait{}
+		}
+		root.microserviceWaits[entry.name] = &w
+	})
 }
 
 // startWait is called once a microservice is subscribed: a blocking wait
 // happens now, a deferred one after the last section (WaitForMicroservices)
 func (s *Syncer) startWait(ctx context.Context, name string) {
-	w := s.microserviceWaits[name]
-	if w == nil || w.started {
+	st := s.state()
+	st.mu.Lock()
+	w := st.root.microserviceWaits[name]
+	if w == nil {
+		st.mu.Unlock()
+		return
+	}
+	if w.started {
+		// Another target subscribed it first: a blocking wait which is
+		// still running is waited for here too
+		awaited := w.awaited
+		st.mu.Unlock()
+		if awaited != nil {
+			select {
+			case <-awaited:
+			case <-ctx.Done():
+			}
+		}
 		return
 	}
 	w.started = true
-	if w.mode == WaitModeBlocking {
+	blocking := w.mode == WaitModeBlocking
+	if blocking {
+		w.awaited = make(chan struct{})
+	}
+	st.mu.Unlock()
+	if blocking {
+		defer close(w.awaited)
 		s.awaitMicroservice(ctx, w)
 	}
 }
@@ -101,11 +128,16 @@ func (s *Syncer) startWait(ctx context.Context, name string) {
 // WaitForMicroservices waits for the deferred microservices uploaded in the
 // run, all at the same time, and records their outcome
 func (s *Syncer) WaitForMicroservices(ctx context.Context) {
-	var wg sync.WaitGroup
-	for _, w := range s.microserviceWaits {
-		if !w.started || w.done {
-			continue
+	var deferred []*microserviceWait
+	s.locked(func(root *Syncer) {
+		for _, w := range root.microserviceWaits {
+			if w.started && !w.done {
+				deferred = append(deferred, w)
+			}
 		}
+	})
+	var wg sync.WaitGroup
+	for _, w := range deferred {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -118,7 +150,7 @@ func (s *Syncer) WaitForMicroservices(ctx context.Context) {
 // awaitMicroservice polls the microservice until it is ready or its timeout
 // passes, rolls it back when asked to, and amends its upload result
 func (s *Syncer) awaitMicroservice(ctx context.Context, w *microserviceWait) {
-	w.done = true
+	s.locked(func(*Syncer) { w.done = true })
 	waitCtx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
 
@@ -281,12 +313,13 @@ func unreadable(ctx context.Context, what string, err error) string {
 // amendResult adds the outcome of a wait to an earlier result, and prints
 // the amended result
 func (s *Syncer) amendResult(index int, note string, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if index < 0 || index >= len(s.Results) {
+	st := s.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if index < 0 || index >= len(st.root.Results) {
 		return
 	}
-	result := &s.Results[index]
+	result := &st.root.Results[index]
 	result.Detail += note
 	if err != nil {
 		result.Action = ActionFailed
@@ -295,7 +328,7 @@ func (s *Syncer) amendResult(index int, note string, err error) {
 		// again (or keep waiting for it)
 		result.final = true
 	}
-	printResult(*result)
+	printResult(s.output(), *result)
 }
 
 // shortDuration formats a duration without zero units, e.g. 5m instead of

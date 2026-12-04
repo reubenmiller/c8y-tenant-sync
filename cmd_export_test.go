@@ -375,13 +375,21 @@ func TestExportCommandWritesFile(t *testing.T) {
 // -o/--output is the output format flag in go-c8y-cli, so the file path flag
 // is --output-file only.
 func TestOutputFileFlagHasNoShorthand(t *testing.T) {
-	for _, command := range []string{"export", "bundle", "schema"} {
+	for _, command := range []string{"export", "bundle"} {
 		t.Run(command, func(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "out.yaml")
 			assert.ErrorContains(t, runRoot(t, command, "-o", output), "unknown shorthand flag: 'o'")
 			assert.ErrorContains(t, runRoot(t, command, "--output", output), "unknown flag: --output")
 		})
 	}
+
+	// schema has -o for the output format (json or text): a file name is
+	// rejected as an invalid format instead of being written
+	t.Run("schema", func(t *testing.T) {
+		output := filepath.Join(t.TempDir(), "out.yaml")
+		assert.ErrorContains(t, runRoot(t, "schema", "-o", output), "invalid output format")
+		assert.NoFileExists(t, output)
+	})
 }
 
 func TestExportCommandRejectsUnknownSection(t *testing.T) {

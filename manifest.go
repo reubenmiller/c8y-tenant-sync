@@ -51,7 +51,7 @@ type Manifest struct {
 	// InventoryRoles are permission sets which users get on specific device
 	// groups through users[].inventoryRoles
 	InventoryRoles []InventoryRoleSpec `yaml:"inventoryRoles" json:"inventoryRoles,omitempty" jsonschema:"description=Inventory roles to create/update/rename/delete (matched by name; roles not listed are never deleted); users get them on device groups through users[].inventoryRoles"`
-	Users          []UserSpec          `yaml:"users" json:"users,omitempty" jsonschema:"description=Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list, synced additively: roles not listed are kept; or {mode: exact\\, items: [...]} to remove the others)"`
+	Users          []UserSpec          `yaml:"users" json:"users,omitempty" jsonschema:"description=Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list\\, synced additively: roles not listed are kept; or {mode: exact\\, items: [...]} to remove the others)"`
 	// GlobalRoleAssignments add or remove global roles on every user
 	// matching a selector
 	GlobalRoleAssignments []GlobalRoleAssignmentSpec `yaml:"globalRoleAssignments" json:"globalRoleAssignments,omitempty" jsonschema:"description=Rules which add global roles to (or remove them from) every user matching a selector, without naming the users: existing users and users created by the users section alike. Applied after the users section, in the order written; roles a rule does not name are never removed"`
@@ -63,8 +63,8 @@ type Manifest struct {
 
 	SmartRestTemplates []SmartRestTemplateSpec `yaml:"smartrestTemplates" json:"smartrestTemplates,omitempty" jsonschema:"description=SmartREST 2.0 template collections to sync from exported JSON files (one collection per file)"`
 
-	DigitalTwin    *DigitalTwinSpec    `yaml:"digitalTwin" json:"digitalTwin,omitempty" jsonschema:"description=Digital Twin Manager (DTM) property and asset definitions to create/update (matched by identifier, and contexts for property definitions); only written when they differ"`
-	SmartFunctions []SmartFunctionSpec `yaml:"smartFunctions" json:"smartFunctions,omitempty" jsonschema:"description=Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code, configuration or tests differ"`
+	DigitalTwin    *DigitalTwinSpec    `yaml:"digitalTwin" json:"digitalTwin,omitempty" jsonschema:"description=Digital Twin Manager (DTM) property and asset definitions to create/update (matched by identifier\\, and contexts for property definitions); only written when they differ"`
+	SmartFunctions []SmartFunctionSpec `yaml:"smartFunctions" json:"smartFunctions,omitempty" jsonschema:"description=Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code\\, configuration or tests differ"`
 
 	DeviceProfiles []DeviceProfileSpec `yaml:"deviceProfiles" json:"deviceProfiles,omitempty" jsonschema:"description=Device profiles referencing firmware/software/configuration in the tenant"`
 	// DeploymentManager is in private preview (deploymentManagerPreviewNote)
@@ -695,8 +695,8 @@ func (e *ApplicationExtensionSpec) UnmarshalYAML(node *yaml.Node) error {
 		e.Name, e.Version, _ = strings.Cut(strings.TrimSpace(node.Value), "@")
 		return nil
 	case yaml.MappingNode:
-		type plain ApplicationExtensionSpec
-		var value plain
+		type applicationExtensionFields ApplicationExtensionSpec
+		var value applicationExtensionFields
 		decoder := yaml.NewDecoder(strings.NewReader(nodeYAML(node)))
 		decoder.KnownFields(true)
 		if err := decoder.Decode(&value); err != nil {
@@ -1622,7 +1622,7 @@ func expandManifest(raw string, secrets *SecretStore) (string, error) {
 	})
 	expanded = strings.ReplaceAll(expanded, escapedDollarPlaceholder, "$")
 	if len(errs) > 0 {
-		return expanded, fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+		return expanded, &ManifestError{Problems: errs}
 	}
 	if secrets != nil && strings.Contains(expanded, generateMarkerStart) {
 		return generateInValues(expanded, secrets)
@@ -1982,12 +1982,14 @@ func loadManifests(paths []string, opts LoadOptions) (*Manifest, *manifestLoader
 		return nil, nil, err
 	}
 	if err := manifest.validateSourceRefs(); err != nil {
+		markMerged(err, loader.files)
 		for _, dir := range loader.tempDirs {
 			_ = os.RemoveAll(dir)
 		}
 		return nil, nil, err
 	}
 	if err := manifest.validateMerged(); err != nil {
+		markMerged(err, loader.files)
 		for _, dir := range loader.tempDirs {
 			_ = os.RemoveAll(dir)
 		}
@@ -2016,7 +2018,7 @@ func (m *Manifest) validateMerged() error {
 	}
 	errs = append(errs, validateMicroserviceContextPaths(m.Microservices)...)
 	if len(errs) > 0 {
-		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+		return &ManifestError{Problems: errs}
 	}
 	return nil
 }
@@ -2535,7 +2537,7 @@ func (m *Manifest) Validate() error {
 	}
 
 	if len(errs) > 0 {
-		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+		return &ManifestError{Problems: errs}
 	}
 	return nil
 }

@@ -79,7 +79,18 @@ A manifest can also be an http(s) URL. Hooks and commands of remote manifests
 only run with --allow-remote-commands.
 
 Use - to read a manifest from stdin. Its relative paths are based on the
-current directory.`,
+current directory.
+
+Use --report - to write the JSON report to stdout (Markdown with --report-format
+markdown). The output for humans then goes to stderr, so stdout holds only the
+report, also when the run stops before it syncs anything.
+
+Exit codes:
+  0  success (with --fail-on-change: no item was created, updated, deleted or planned)
+  1  error: invalid manifest, failed item, aborted run, report not written, bad flags
+  2  changes detected: --fail-on-change only, when the run finished without errors
+     and at least one item was created, updated, deleted or planned (in a dry run,
+     at least one item would be written or checked)`,
 		Example: formatExamples(
 			example{"run tenant.yaml --dry", "Preview the changes without applying them"},
 			example{"run tenant.yaml", "Apply the manifest to the tenant of the active session"},
@@ -97,7 +108,9 @@ current directory.`,
 			example{"run tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
 			example{"run tenant.yaml --github-summary=false", "Do not append the report to the GitHub Actions step summary"},
-			example{"run tenant.yaml --dry --fail-on-change", "Exit with an error when the tenant differs from the manifest (drift check)"},
+			example{"run tenant.yaml --dry --fail-on-change", "Exit with code 2 when the run would write or check at least one item (drift check)"},
+			example{"run tenant.yaml --dry --report -", "Preview the changes and write the JSON report to stdout (other output goes to stderr)"},
+			example{"run tenant.yaml --dry --fail-on-change --report - --noProgress", "Drift check with the JSON report on stdout: exit 0 without changes, 2 with changes, 1 on errors"},
 			example{"run tenant.yaml --retries 5 --timeout 10m", "Retry failed requests up to 5 times and give each request 10 minutes"},
 			example{"run tenant.yaml --retry-failed 2", "Apply the sections with failed items again, up to 2 more times"},
 			example{"run tenant.yaml --wait deferred", "Wait until the uploaded microservices are ready, after the last section"},
@@ -141,10 +154,10 @@ current directory.`,
 	flags.StringVar(&opts.credentialsMode, "credentials-mode", "", "How credentials for other tenants are obtained: "+CredentialsModeServiceUser+", "+CredentialsModeSessions+", "+CredentialsModeTenantAdmin+" or "+CredentialsModeAuto+" (overrides the manifest)")
 	flags.StringVar(&opts.secretsFile, "secrets-file", "", "File which stores the values of ${generate:NAME} references (default: <manifest>.secrets.yaml)")
 	flags.StringVar(&opts.secretsEncryption, "secrets-encryption", string(SecretsEncryptionAuto), "Encrypt the secrets file with sops: auto (when sops and a .sops.yaml are found), sops (required) or none")
-	flags.StringArrayVar(&opts.reports, "report", nil, "Write a report of the run to a file (.json or .md); repeatable. \""+ReportGitHub+"\" appends Markdown to $"+EnvGitHubStepSummary)
+	flags.StringArrayVar(&opts.reports, "report", nil, "Write a report of the run to a file (.json or .md); repeatable. \""+ReportGitHub+"\" appends Markdown to $"+EnvGitHubStepSummary+"; \""+ReportStdout+"\" writes JSON to stdout (other output then goes to stderr)")
 	flags.StringVar(&opts.reportFormat, "report-format", "", "Format of the --report files: "+strings.Join(ReportFormats, " or ")+" (default: from the file extension)")
 	flags.BoolVar(&opts.githubSummary, "github-summary", true, "Inside GitHub Actions, append the Markdown report to $"+EnvGitHubStepSummary+" (no effect elsewhere)")
-	flags.BoolVar(&opts.failOnChange, "fail-on-change", false, "Exit with an error when any item was created, updated or planned (drift check)")
+	flags.BoolVar(&opts.failOnChange, "fail-on-change", false, "Exit with code 2 when any item was created, updated, deleted or planned and nothing failed (drift check; errors exit 1)")
 	flags.BoolVar(&opts.allowRemoteCommands, "allow-remote-commands", false, "Run the hooks and commands of manifests fetched from a URL")
 	flags.StringVar(&opts.wait, "wait", "", "Wait until the microservices uploaded in the run are ready: "+strings.Join(WaitModes, ", ")+" (default for entries without wait.mode; default: none)")
 	flags.StringArrayVar(&opts.targets, "target", nil, "Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest targets section)")
@@ -165,6 +178,37 @@ current directory.`,
 func runSync(opts *runOptions, args []string) (err error) {
 	runtime := RuntimeFromEnv()
 	dryRun := opts.dryRun || runtime.DryRun
+	startTime := time.Now()
+
+	// With --report -, stdout holds only the report: the output for humans
+	// goes to stderr, and a run which stops before it syncs still writes a
+	// report. The real stdout is restored last (after the masked output,
+	// which restores os.Stdout to stderr), and the report is written to it
+	// directly.
+	var redactor *Redactor
+	stdoutReport := slices.ContainsFunc(opts.reports, func(path string) bool { return strings.TrimSpace(path) == ReportStdout })
+	stdoutReportWritten := false
+	realStdout := os.Stdout
+	if stdoutReport {
+		defer func() {
+			if err == nil || stdoutReportWritten {
+				return
+			}
+			format := ReportFormatJSON
+			if f := strings.ToLower(strings.TrimSpace(opts.reportFormat)); f == ReportFormatMarkdown || f == "md" {
+				format = ReportFormatMarkdown
+			}
+			manifest := ""
+			if paths, pathErr := manifestPathsFromArgs(opts.manifests, args); pathErr == nil {
+				manifest = manifestDisplayName(paths[0])
+			}
+			if reportErr := writeEarlyFailureReport(realStdout, format, redactor, manifest, startTime, dryRun, err); reportErr != nil {
+				fmt.Fprintf(os.Stderr, "\n⚠ %v\n", reportErr)
+			}
+		}()
+		defer func() { os.Stdout = realStdout }()
+		os.Stdout = os.Stderr
+	}
 
 	stderrTTY := term.IsTerminal(int(os.Stderr.Fd()))
 	if runtime.ForceStderrTTY != nil {
@@ -206,7 +250,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 	}
 	live := newTerminalLiveView(mode, os.Stdout, os.Stderr)
 
-	redactor := &Redactor{}
+	redactor = &Redactor{}
 	restoreStdio, err := RedactStdioWith(redactor, live.terminalWriter)
 	if err != nil {
 		return fmt.Errorf("failed to set up output masking: %w", err)
@@ -217,7 +261,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 		if err != nil && !errors.Is(err, errExitFailures) {
 			// Keep the error (and its chain) unless a secret was masked
 			if masked := redactor.Redact(err.Error()); masked != err.Error() {
-				err = errors.New(masked)
+				err = newMaskedError(masked, err)
 			}
 		}
 	}()
@@ -236,6 +280,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		return err
 	}
 	reportOutputs = withGitHubSummary(reportOutputs, opts.githubSummary)
+	for i := range reportOutputs {
+		if reportOutputs[i].Stdout {
+			reportOutputs[i].Writer = realStdout
+		}
+	}
 
 	waitMode := strings.ToLower(strings.TrimSpace(opts.wait))
 	if waitMode != "" && !slices.Contains(WaitModes, waitMode) {
@@ -418,7 +467,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 		}
 	}
 
-	startTime := time.Now()
+	startTime = time.Now()
 	applyErr := syncer.ApplyWithRetries(ctx, manifest, onlySections)
 	elapsed := time.Since(startTime)
 
@@ -430,8 +479,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		}
 		report := BuildRunReport(syncer.Results, redactor, manifestDisplayName(manifestPath), secrets.Host, startTime, elapsed, dryRun, applyErr)
 		report.AddTimings(syncer.Timings())
+		stdoutReportWritten = true
 		if reportErr := WriteReports(report, reportOutputs); reportErr != nil {
-			if err == nil {
+			// A report which cannot be written wins over changes detected
+			// (exit 1, not 2), but never hides a failure
+			if err == nil || errors.Is(err, errChangesDetected) {
 				err = reportErr
 			}
 		}
@@ -459,8 +511,32 @@ func runSync(opts *runOptions, args []string) (err error) {
 }
 
 // errChangesDetected is returned by --fail-on-change when the run changed (or
-// would change) the tenant
+// would change) the tenant (exit code 2)
 var errChangesDetected = errors.New("changes detected")
+
+// maskedError is an error whose text had a secret masked. It unwraps to the
+// sentinel the original error matched (errChangesDetected or
+// errExitFailures), so masking keeps the exit code, but not to the original
+// error, whose text holds the secret.
+type maskedError struct {
+	text     string
+	sentinel error
+}
+
+func newMaskedError(text string, original error) error {
+	masked := &maskedError{text: text}
+	for _, sentinel := range []error{errChangesDetected, errExitFailures} {
+		if errors.Is(original, sentinel) {
+			masked.sentinel = sentinel
+			break
+		}
+	}
+	return masked
+}
+
+func (e *maskedError) Error() string { return e.text }
+
+func (e *maskedError) Unwrap() error { return e.sentinel }
 
 // saveSecrets writes the values generated in this run to the secrets file and
 // reports their names (never the values)

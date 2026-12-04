@@ -146,8 +146,9 @@ func exactlyOneOf(properties ...string) []*jsonschema.Schema {
 	return alternatives
 }
 
-// GenerateSchema builds the JSON schema for the manifest from the Go types
-func GenerateSchema() ([]byte, error) {
+// reflectSchema builds the typed JSON schema of the manifest from the Go
+// types (ordered properties and definitions)
+func reflectSchema() *jsonschema.Schema {
 	reflector := &jsonschema.Reflector{
 		// Inline the Manifest type at the top level instead of a $ref
 		ExpandedStruct: true,
@@ -164,7 +165,16 @@ func GenerateSchema() ([]byte, error) {
 	schema.ID = SchemaID
 	schema.Title = "tenant-sync manifest"
 	schema.Description = "Declarative description of the desired state of a Cumulocity IoT tenant, applied with the c8y tenant-sync extension"
+	return schema
+}
 
+// GenerateSchema builds the JSON schema for the manifest from the Go types
+func GenerateSchema() ([]byte, error) {
+	return marshalSchema(reflectSchema())
+}
+
+// marshalSchema renders a schema as indented JSON with a trailing newline
+func marshalSchema(schema *jsonschema.Schema) ([]byte, error) {
 	out, err := json.MarshalIndent(schema, "", "  ")
 	if err != nil {
 		return nil, err
@@ -172,47 +182,119 @@ func GenerateSchema() ([]byte, error) {
 	return append(out, '\n'), nil
 }
 
+// Output formats of the schema command
+const (
+	schemaOutputJSON = "json"
+	schemaOutputText = "text"
+)
+
+// schemaOptions are the flags of the schema command
+type schemaOptions struct {
+	outputFile   string
+	format       string
+	section      string
+	listSections bool
+}
+
 func newSchemaCmd() *cobra.Command {
-	var output string
+	opts := schemaOptions{}
 	cmd := &cobra.Command{
 		Use:   "schema",
-		Short: "Generate the JSON schema for the manifest file",
+		Short: "Generate the JSON schema for the manifest file, or one section of it",
 		Long: `Generate the JSON schema for the manifest file.
 
 Reference the schema from a manifest for IDE completion (VS Code YAML extension, JetBrains):
 
-  # yaml-language-server: $schema=` + SchemaID,
+  # yaml-language-server: $schema=` + SchemaID + `
+
+The full schema is large. To read it in small pieces:
+
+  --list-sections          List the top-level manifest keys with type and description
+  --section <path>         Print the schema of one section or field (e.g. software,
+                           software.source, targets.credentials). Arrays and managed
+                           lists are stepped into automatically
+  -o text                  With --section: a compact summary of the fields, types and
+                           rules, with an example from the annotated example manifest
+
+--section prints a self-contained JSON schema by default (only the definitions
+it references), --list-sections prints a table by default.`,
 		Example: formatExamples(
 			example{"schema", "Print the JSON schema of the manifest"},
 			example{"schema --output-file tenant.schema.json", "Write the JSON schema to a file, for IDE completion"},
+			example{"schema --list-sections", "List the top-level sections of the manifest"},
+			example{"schema --section software -o text", "Show the fields, rules and an example of the software section"},
+			example{"schema --section software.source", "Print the JSON schema of the source field of software entries"},
+			example{"schema --section targets", "Print the JSON schema of the targets section"},
 		),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runSchema(output)
+			return runSchema(opts)
 		},
 	}
-	cmd.Flags().StringVar(&output, "output-file", "", "Write the schema to a file instead of stdout")
+	cmd.Flags().StringVar(&opts.outputFile, "output-file", "", "Write the schema to a file instead of stdout")
+	cmd.Flags().BoolVar(&opts.listSections, "list-sections", false, "List the top-level manifest sections with type and description")
+	cmd.Flags().StringVar(&opts.section, "section", "", "Print the schema of one section or field, e.g. software, software.source or targets.credentials")
+	cmd.Flags().StringVarP(&opts.format, "output", "o", "", "Output format: json or text (default: text for --list-sections, json otherwise). text needs --list-sections or --section")
 	_ = cmd.RegisterFlagCompletionFunc("output-file", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		return []string{"json"}, cobra.ShellCompDirectiveFilterFileExt
+	})
+	_ = cmd.RegisterFlagCompletionFunc("output", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return []string{schemaOutputJSON, schemaOutputText}, cobra.ShellCompDirectiveNoFileComp
+	})
+	_ = cmd.RegisterFlagCompletionFunc("section", func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return schemaSectionNames(reflectSchema()), cobra.ShellCompDirectiveNoFileComp
 	})
 	return cmd
 }
 
-func runSchema(output string) error {
-	schema, err := GenerateSchema()
-	if err != nil {
-		return fmt.Errorf("failed to generate schema: %w", err)
+func runSchema(opts schemaOptions) error {
+	format := opts.format
+	switch format {
+	case "", schemaOutputJSON, schemaOutputText:
+	default:
+		return fmt.Errorf("invalid output format %q: use %s or %s", format, schemaOutputJSON, schemaOutputText)
+	}
+	if opts.listSections && opts.section != "" {
+		return fmt.Errorf("--list-sections and --section can't be used together")
 	}
 
-	if output == "" {
-		_, err := os.Stdout.Write(schema)
+	var (
+		content []byte
+		err     error
+	)
+	switch {
+	case opts.listSections:
+		if format == "" {
+			format = schemaOutputText
+		}
+		content, err = listSchemaSections(reflectSchema(), format)
+	case opts.section != "":
+		if format == "" {
+			format = schemaOutputJSON
+		}
+		content, err = schemaSection(reflectSchema(), opts.section, format)
+	default:
+		if format == schemaOutputText {
+			return fmt.Errorf("-o text needs --list-sections or --section")
+		}
+		content, err = GenerateSchema()
+		if err != nil {
+			err = fmt.Errorf("failed to generate schema: %w", err)
+		}
+	}
+	if err != nil {
 		return err
 	}
 
-	if err := os.WriteFile(output, schema, 0o644); err != nil {
+	if opts.outputFile == "" {
+		_, err := os.Stdout.Write(content)
+		return err
+	}
+
+	if err := os.WriteFile(opts.outputFile, content, 0o644); err != nil {
 		return fmt.Errorf("failed to write schema: %w", err)
 	}
-	fmt.Printf("✓ Wrote schema to %s\n", output)
+	fmt.Printf("✓ Wrote schema to %s\n", opts.outputFile)
 	return nil
 }
 

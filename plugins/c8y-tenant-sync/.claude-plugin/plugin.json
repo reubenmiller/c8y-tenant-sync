@@ -1,0 +1,11 @@
+{
+  "name": "c8y-tenant-sync",
+  "description": "Configure and apply c8y tenant-sync manifests to keep Cumulocity tenants up to date",
+  "author": {
+    "name": "Reuben Miller"
+  },
+  "homepage": "https://github.com/reubenmiller/c8y-tenant-sync",
+  "repository": "https://github.com/reubenmiller/c8y-tenant-sync",
+  "license": "MIT",
+  "keywords": ["cumulocity", "c8y", "gitops", "tenant", "go-c8y-cli"]
+}

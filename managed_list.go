@@ -93,8 +93,8 @@ func (l *ManagedList[T]) UnmarshalYAML(node *yaml.Node) error {
 		*l = ManagedList[T]{}
 		return decode(&l.Items)
 	case node.Kind == yaml.MappingNode:
-		type plain ManagedList[T]
-		var value plain
+		type managedListFields ManagedList[T]
+		var value managedListFields
 		if err := decode(&value); err != nil {
 			return err
 		}
@@ -114,8 +114,8 @@ func (l ManagedList[T]) MarshalJSON() ([]byte, error) {
 	if !l.Exact() {
 		return json.Marshal(l.Items)
 	}
-	type plain ManagedList[T]
-	return json.Marshal(plain(l))
+	type managedListFields ManagedList[T]
+	return json.Marshal(managedListFields(l))
 }
 
 // UnmarshalJSON accepts the plain list or the object, like UnmarshalYAML
@@ -129,8 +129,8 @@ func (l *ManagedList[T]) UnmarshalJSON(data []byte) error {
 		*l = ManagedList[T]{}
 		return json.Unmarshal(data, &l.Items)
 	default:
-		type plain ManagedList[T]
-		var value plain
+		type managedListFields ManagedList[T]
+		var value managedListFields
 		if err := json.Unmarshal(data, &value); err != nil {
 			return err
 		}

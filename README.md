@@ -57,7 +57,8 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 🧷 **Composable manifests**: `include` shared base files (e.g. company-wide retention rules, global roles, certificates) from per-environment or per-customer manifests
 - 🏗️ **Child tenant provisioning**: declare child tenants (domain, company, admin, contact, custom properties, subscriptions) and create them from the parent tenant, then configure them with the rest of the manifest in the same run
 - 🔎 **Dry-run**: preview every change before applying
-- 🧾 **Run reports**: JSON and Markdown reports of what a run changed per tenant, for CI pipelines and audits, plus `--fail-on-change` for drift checks
+- 🧾 **Run reports**: JSON and Markdown reports of what a run changed per tenant, for CI pipelines and audits, plus `--fail-on-change` for drift checks (exit code `2` when something changed)
+- 🤖 **AI agents**: an agent skill (a Claude Code plugin, also installable with `c8y tenant-sync skill`), JSON output of `validate` and `run`, and the schema in small pieces, so agents such as Claude Code can configure and apply manifests safely, see [Using tenant-sync with AI agents](#using-tenant-sync-with-ai-agents)
 - 🔐 **Env var expansion**: `${VAR}` references in the manifest (e.g. GitHub tokens); `$$` is a literal `$`
 - 🔑 **Secret references**: `valueFrom`, `passwordFrom` and `tokenFrom` take secrets from environment variables or generated values, as readable fields which sops leaves unencrypted
 - 🎲 **Generated values**: `${generate:NAME}` creates random values (e.g. initial passwords), stores them in a secrets file (sops encrypted when possible) and masks them in all output
@@ -157,12 +158,13 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | Command | Description |
 |---------|-------------|
 | `init [path]` | Create a new manifest (default: `tenant.yaml`) and the `packages` folder next to it, which the manifest syncs software from (skipped while empty). `--full` writes the fully annotated example instead, `--force` overwrites |
-| `validate [path]` | Validate the manifest schema (strict: unknown fields are errors). `--check-sources` also resolves local paths and GitHub releases |
+| `validate [path]` | Validate the manifest schema (strict: unknown fields are errors). `--check-sources` also resolves local paths and GitHub releases. `-o json` prints the result as one JSON document, with the path and a hint for every error |
 | `run [path]` | Apply the manifest to the tenant (alias: `apply`) |
-| `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file) |
+| `schema` | Generate the JSON schema for the manifest (`--output-file file` to write to a file). `--list-sections` lists the sections, `--section <path>` prints the schema of one section or field (`-o text` for a compact summary with an example), see [IDE completion](#ide-completion-json-schema) |
 | `export` | Create a manifest from the current state of the tenant (`--output-file file` to write to a file), see [Exporting a tenant](#exporting-a-tenant) |
 | `bundle [path] --output-file file` | Package a manifest with the files it uses into a `.tar.gz` or `.zip` bundle, see [Bundles](#bundles) |
 | `import msd` | Create a manifest from a microservice-deployer configuration (`--env-file file`, or the environment), see [Importing a microservice-deployer configuration](#importing-a-microservice-deployer-configuration) |
+| `skill` | Print the agent skill for AI coding agents, or install it with `--output-dir .claude/skills`, see [Using tenant-sync with AI agents](#using-tenant-sync-with-ai-agents) |
 
 ### Run flags
 
@@ -184,10 +186,10 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--secrets-file` | `<manifest>.secrets.yaml` | File which stores the values of `${generate:NAME}` references, see [Generated values](#generated-values) |
 | `--secrets-encryption` | `auto` | Encrypt the secrets file with sops: `auto` (when sops and a `.sops.yaml` are found), `sops` (required) or `none` |
 | `--credentials-mode` | | How credentials for other tenants are obtained: `serviceUser`, `sessions`, `tenantAdmin` or `auto` (overrides the manifest) |
-| `--report` | | Write a report of the run to a file (`.json` or `.md`); repeatable. `github` appends the Markdown report to `$GITHUB_STEP_SUMMARY`. See [Run reports](#run-reports) |
+| `--report` | | Write a report of the run to a file (`.json` or `.md`); repeatable. `github` appends the Markdown report to `$GITHUB_STEP_SUMMARY`; `-` writes the JSON report to stdout (the other output then goes to stderr). See [Run reports](#run-reports) |
 | `--report-format` | *(from the extension)* | Format of the `--report` files: `json` or `markdown` |
 | `--github-summary` | `true` | Inside GitHub Actions, append the Markdown report to the step summary; `--github-summary=false` turns it off. No effect elsewhere |
-| `--fail-on-change` | | Exit with an error when any item was created, updated or planned (drift check) |
+| `--fail-on-change` | | Exit with code `2` when any item was created, updated, deleted or planned and nothing failed (drift check); errors still exit `1`, see [Exit codes](#exit-codes) |
 | `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
 | `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
 | `--retry-failed` | `0` | After the run, apply the sections with failed items again, up to this many times (0–10), see [Retrying failed items](#retrying-failed-items) |
@@ -247,17 +249,24 @@ The console shows every attempt. The report lists each item once, with the resul
 c8y tenant-sync run tenant.yaml --report report.json --report report.md
 ```
 
-- The report is written in dry-run mode and also when items fail or the run is aborted (e.g. by a failing pre hook). It is not written when the run stops before syncing, e.g. for an invalid manifest.
+- The report is written in dry-run mode and also when items fail or the run is aborted (e.g. by a failing pre hook). A report file is not written when the run stops before syncing, e.g. for an invalid manifest; `--report -` is (see below).
 - Secrets are masked (`***`) in every field, like in the console output.
 - Missing parent directories are created. A report which cannot be written is reported and makes a successful run fail; it never replaces the error of a failed run.
 - Inside GitHub Actions (`GITHUB_ACTIONS=true` and `GITHUB_STEP_SUMMARY` set), the Markdown report is appended to the job's step summary automatically, also in dry-run and when the run fails. Turn it off with `--github-summary=false`. The step summary is a file owned by the runner, so the report is only ever appended, and a failure to write it prints a warning without failing an otherwise successful run.
 - `--report github` requests the step summary explicitly (also with `--github-summary=false`). Then a write failure fails the run like any other `--report` file. The summary is written at most once per run, also when both apply. Outside GitHub Actions, where `GITHUB_STEP_SUMMARY` is not set, `--report github` is skipped with a notice.
-- `--fail-on-change` exits with `changes detected: N item(s) created, updated or planned` when the run changed (or, in dry-run, would change) anything. Combined with `--dry` it is a drift check: the job fails when the tenant no longer matches the manifest. Executed hook commands do not count as changes.
+- `--fail-on-change` exits with code `2` and `changes detected: N item(s) created, updated or planned` when the run changed (or, in dry-run, would change) anything and no item failed (see [Exit codes](#exit-codes)). Combined with `--dry` it is a drift check: the job fails when the run would write or check at least one item. Most sections do not read the tenant in a dry run and list their work as `planned` every time (see [What a dry run compares](#what-a-dry-run-compares)). Executed hook commands do not count as changes.
+
+`--report -` writes the report to stdout: JSON, or Markdown with `--report-format markdown`. Everything the run prints for humans (banner, progress, summary) then goes to stderr, so stdout holds only the report and can be piped into `jq` or read by an AI agent. It can be combined with report files; only one `-` is allowed. A run which stops before it syncs anything (invalid manifest, missing session, run not confirmed) still writes a short report to stdout, with `error` set, `summary.status` `failed` and no results:
+
+```sh
+c8y tenant-sync run tenant.yaml --dry --fail-on-change --report - --noProgress > report.json
+```
 
 The JSON report:
 
 ```json
 {
+  "formatVersion": 1,
   "toolVersion": "1.4.0",
   "manifest": "tenant.yaml",
   "host": "https://example.cumulocity.com",
@@ -280,6 +289,7 @@ The JSON report:
 
 | Field | Description |
 |-------|-------------|
+| `formatVersion` | Shape version of the report (`1`); changed only for a breaking change, new fields can be added at any time |
 | `toolVersion` | Version of tenant-sync |
 | `manifest` | Manifest path as given |
 | `host` | Cumulocity host of the session (omitted in dry-run without a session) |
@@ -290,10 +300,15 @@ The JSON report:
 | `summary.total`, `summary.changes`, `summary.counts` | Number of items, of created/updated/planned items, and of items per action (`created`, `updated`, `unchanged`, `skipped`, `executed`, `planned`, `failed`) |
 | `results[].tenant` | Target tenant; only set when the run covers tenants other than the current one ([target tenants](#target-tenants)) |
 | `results[].section`, `item`, `action`, `detail`, `error` | The item as shown in the console output; `detail` and `error` are omitted when empty |
+| `results[].delete` | `true` when the result deletes or removes something, or would in a dry run (`deleted` results, and `planned` results such as `delete if it exists` or `delete: not listed, mode exact`); omitted otherwise |
 | `sections[]` | Elapsed time (`section`, `durationSeconds`) of the sections which run once per run, such as `tenants` |
 | `targets[]` | Elapsed time of each target tenant (`tenant`, `durationSeconds`) and of each of its sections (`sections[].section`, `sections[].durationSeconds`), in the order the targets started; summed over the attempts of a run with `--retry-failed` |
 
 The Markdown report has a heading with the status, the run details, a table of counts, and a table of the changed and failed items. Unchanged items are collapsed in a `<details>` block. With several tenants the items are grouped under a heading per tenant, with the time the tenant took.
+
+#### What a dry run compares
+
+A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply. A dry run does not resolve [target tenants](#target-tenants) either: the results show the selection, such as `all child tenants`.
 
 In GitHub Actions the step summary is written automatically. Upload the JSON report as an artifact, also when the sync fails:
 
@@ -509,6 +524,21 @@ c8y tenant-sync schema --output-file tenant.schema.json
 ```
 
 The schema encodes the same rules as `c8y tenant-sync validate`: unknown fields are rejected, required fields are enforced, and each `source` must set exactly one of `path`, `url` or `github`. A test keeps the committed schema file in sync with the Go types.
+
+The full schema is large. To read one section at a time, for example in a terminal or from an AI agent:
+
+```bash
+# The top-level sections with their type and description (-o json for JSON)
+c8y tenant-sync schema --list-sections
+
+# The fields, types and rules of a section, with an example from the annotated example manifest
+c8y tenant-sync schema --section software -o text
+
+# A self-contained JSON schema of one section or field (only the definitions it references)
+c8y tenant-sync schema --section software.source
+```
+
+Lists and [additive or exact lists](#additive-and-exact-lists) are stepped into automatically, so `--section users.globalRoles` describes the field of a user entry.
 
 ### Composing manifests
 
@@ -2790,7 +2820,7 @@ The **[GitHub Actions guide](docs/github-actions.md)** has a complete workflow: 
 
 ### Moving from the microservice-deployer
 
-The [microservice-deployer](https://github.com/Cumulocity-IoT/microservice-deployer) exits with a code per failure category and prints what it didn't deliver. tenant-sync has one exit code for every failure: `0` when the run succeeded and `1` when anything failed (a failed item, an aborted run, an invalid manifest, or changes with `--fail-on-change`). The details are in the [JSON report](#run-reports), so a pipeline which branched on the exit code reads the report instead:
+The [microservice-deployer](https://github.com/Cumulocity-IoT/microservice-deployer) exits with a code per failure category and prints what it didn't deliver. tenant-sync has one exit code for every failure (see [Exit codes](#exit-codes)). The details are in the [JSON report](#run-reports), so a pipeline which branched on the exit code reads the report instead:
 
 ```sh
 status=0
@@ -2812,11 +2842,35 @@ jq -e '[.results[] | select(.action == "failed" and .detail == "resolve source")
 jq -e '.summary.status != "failed"' report.json > /dev/null
 ```
 
-The report is not written when the run stops before syncing, such as for an invalid manifest or a missing session, so check that the file exists before reading it. Run `c8y tenant-sync validate` as its own step to tell these apart from sync failures.
+A report file is not written when the run stops before syncing, such as for an invalid manifest or a missing session, so check that the file exists before reading it (`--report -` always writes a report to stdout). Run `c8y tenant-sync validate` as its own step to tell these apart from sync failures.
+
+#### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success. With `--fail-on-change`: no item was created, updated, deleted or planned |
+| `1` | Error: invalid manifest, failed item, aborted run, report not written, run not confirmed, bad flags |
+| `2` | Changes detected: only with `run --fail-on-change`, when the run finished without errors and at least one item was created, updated, deleted or planned (in a dry run: would be written or checked) |
+
+Without `--fail-on-change`, tenant-sync never exits `2`. When items fail and items changed, the code is `1`: errors win.
+
+Changed after v0.15.0: up to v0.15.0, `--fail-on-change` exited `1` when it detected changes. Pipelines which test for a non-zero code (`set -e`, `||`, a failing GitHub Actions step) behave as before; only a script which compares the code with `1` exactly needs a change.
+
+Through go-c8y-cli, `2` is not unique: go-c8y-cli uses it for a cancelled command, a crash exits `2` too, and go-c8y-cli's own failures before the extension starts use codes from 100 (for example 101 for a user error and 102 for a missing session). Treat any code other than `0` and `2` as an error, and `2` as changes only when the report confirms it:
+
+```sh
+status=0
+c8y tenant-sync run tenant.yaml --dry --fail-on-change --report - --noProgress > report.json || status=$?
+if [ "$status" -eq 2 ] && jq -e '.summary.status == "success" and .summary.changes > 0' report.json > /dev/null; then
+  echo "changes detected"
+elif [ "$status" -ne 0 ]; then
+  exit "$status"
+fi
+```
 
 | Exit code | microservice-deployer category | In tenant-sync |
 |-----------|--------------------------------|----------------|
-| 2 | Download | A failed item in `microservices`, `applications` or `extensions` with `detail` `resolve source`; the `error` names the URL, repository or path. `validate --check-sources` finds most of them before the run |
+| 2 | Download | A failed item in `microservices`, `applications` or `extensions` with `detail` `resolve source`; the `error` names the URL, repository or path. `validate --check-sources` finds most of them before the run. Exit code `2` of tenant-sync means "changes detected with `--fail-on-change`", not a download failure |
 | 3 | Platform | A failed item with any other `detail`, such as `lookup`, `create extension`, `upload version 1.2.0` or `deploy web application` |
 | 4 | Subscription | A failed item in `microservices` or `applications` with `detail` `subscribe` or `unsubscribe`. A subscription which only the owner tenant can change is `skipped`, not failed (see [Subscriptions](#subscriptions)) |
 | 5 | Tenant lookup | The top-level `error` of the report, such as `no tenant found with domain "..."`, with `summary.status` `failed`. The run stops before it syncs the tenants, so their items are missing from `results` |
@@ -2889,6 +2943,19 @@ The microservice-deployer reads names and versions from the `cumulocity.json` of
 - **Other variables** are reported with what replaces them: `RETRY_NUMBER` and `C8Y_SETTINGS_DEFAULTS_TIMEOUT` (`--retries` and `--timeout`), `WAITING_TIME` (`--wait`), `FORCE_UPLOAD` (`--replace`) and the deprecated key mappings (`key`). The tenant (`HOST_NAME`, `USERNAME`, `PASSWORD`) comes from the go-c8y-cli session and is not imported.
 
 The manifest is validated before it is written, and `--force` overwrites an existing `--output-file`.
+
+## Using tenant-sync with AI agents
+
+AI coding agents, such as Claude Code, can configure and apply manifests for you. tenant-sync ships an agent skill which teaches them the safe loop: export or init, edit, validate, dry run, show you the changes, and apply only after your approval, with secrets kept out of the manifest. Install it as a Claude Code plugin from this repository:
+
+```text
+/plugin marketplace add reubenmiller/c8y-tenant-sync
+/plugin install c8y-tenant-sync@c8y-tenant-sync
+```
+
+Or write the skill of your installed version with `c8y tenant-sync skill --output-dir .claude/skills` (use one of the two, not both).
+
+The commands agents rely on are also useful in scripts: `validate -o json` (structured errors with a path and a hint), `run --report -` (the JSON report on stdout), `schema --list-sections` and `schema --section <name> -o text`, and the [exit codes](#exit-codes). The **[AI agents guide](docs/ai-agents.md)** describes them, the limits of the JSON output, and an example session.
 
 ## Architecture
 

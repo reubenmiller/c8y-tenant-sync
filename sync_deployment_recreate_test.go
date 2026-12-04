@@ -219,3 +219,39 @@ func TestSyncDeploymentManagerRecreateVersionsUnresolvedChangesNothing(t *testin
 	assert.ErrorContains(t, r.Err, "version 1.1: resolve repository references")
 	assert.Empty(t, f.writes, "the deployment is not deleted")
 }
+
+func TestSyncDeploymentManagerRecreateExactDropsUnlistedVersions(t *testing.T) {
+	f, s := recreateFixture(t)
+	resolution := 1000
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
+		RecreateOn: []string{"priorityResolution"},
+		Versions:   ExactList(DeploymentVersionSpec{Version: "1.1", Modules: []map[string]any{softwareModule("1.1")}}),
+	}}}}))
+	results := dmResults(s)
+	r := results["fleet"]
+	require.Equal(t, ActionUpdated, r.Action, r.Err)
+	assert.Equal(t, "recreated: priorityResolution 10000 -> 1000 (copied 2 version(s): 1.0, 1.1; dropped 1 version(s) which are not listed: 1.2); the rollout progress is reset", r.Detail)
+	assert.Equal(t, ActionDeleted, results["fleet@1.2"].Action, "the unlisted draft is not copied")
+	assert.Equal(t, ActionSkipped, results["fleet@1.0"].Action, "the unlisted active version is kept")
+	assert.Equal(t, map[string]string{"1.0": targetStatePublished, "1.1": targetStatePublished}, versionsOf(f, "fleet"))
+	assert.Equal(t, "1.0", f.deployments["fleet"]["activeTargetStateVersion"])
+	assert.NotContains(t, f.writes, "DELETE /fleet/targetstates/1.2", "nothing is copied only to be deleted")
+}
+
+func TestSyncDeploymentManagerRecreateExactDryRun(t *testing.T) {
+	f, s := recreateFixture(t)
+	s.DryRun = true
+	s.DryRunReader = s.Client
+	resolution := 1000
+	require.NoError(t, s.SyncDeploymentManager(context.Background(), &DeploymentManagerSpec{Deployments: ManagedList[DeploymentSpec]{Items: []DeploymentSpec{{
+		Key: "fleet", Name: "Fleet", GateController: "stepped", PriorityResolution: &resolution,
+		RecreateOn:    []string{"priorityResolution"},
+		ActiveVersion: "1.1",
+		Versions:      ExactList(DeploymentVersionSpec{Version: "1.1", Modules: []map[string]any{softwareModule("1.1")}}),
+	}}}}))
+	results := dmResults(s)
+	assert.Contains(t, results["fleet"].Detail, "copied 2 version(s): 1.0, 1.1; dropped 1 version(s) which are not listed: 1.2")
+	assert.Equal(t, ActionPlanned, results["fleet@1.2"].Action)
+	assert.Empty(t, f.writes)
+}

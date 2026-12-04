@@ -10,7 +10,7 @@ This proposal speeds up multi-target runs in three steps, each useful on its own
 
 1. **Fetch every external resource once per run.** Each source lookup (GitHub, Cloudsmith, HTTP) and each file download happens once, however many targets use it, and every target uses the same result. A rate-limit response stops further requests to that API for the rest of the run.
 2. **Separate per-target state from shared state** inside the `Syncer`, with no change in behavior. This is the groundwork for step 3.
-3. **Apply targets concurrently** with an opt-in `--target-concurrency N` (and `targets.concurrency` in the manifest), default `1`.
+3. **Apply targets concurrently** with an opt-in `--workers N` (the go-c8y-cli flag, also read from `C8Y_SETTINGS_DEFAULTS_WORKERS`) and `targets.workers` in the manifest, default `1`.
 
 Step 1 is a hard requirement for step 3. Without it, N concurrent targets send N copies of every lookup at the same moment, and a fleet hits the GitHub rate limit faster than it does today.
 
@@ -143,20 +143,20 @@ Proposed change:
 - Put the shared maps behind `sharedState` with a mutex, and turn the "do this once" maps (`appSelfLinks`, `extensionsDone`, `microserviceWaits`) into keyed once-only operations: the first target to need an application creates or uploads it, and any other target which needs it at the same time waits for that result instead of starting a second upload.
 - `record` and `attempt.sectionDone` already take `s.mu` or are easy to put behind it.
 
-With `--target-concurrency 1` the code path is the same as today, so this step is a refactor with no behavior change, covered by the existing tests.
+With `--workers 1` the code path is the same as today, so this step is a refactor with no behavior change, covered by the existing tests.
 
 ## Step 3: apply targets concurrently
 
 ### Interface
 
 ```bash
-c8y tenant-sync run tenant.yaml --all-children --target-concurrency 4
+c8y tenant-sync run tenant.yaml --all-children --workers 4
 ```
 
 ```yaml
 targets:
   allChildren: true
-  concurrency: 4          # default 1 (today's behavior); the flag overrides it
+  workers: 4              # default 1 (today's behavior); the flag overrides it
 ```
 
 - Allowed range `1` to `20`, like `--concurrency`.
@@ -168,9 +168,9 @@ The run keeps its current phases, and only the per-target loop fans out:
 
 1. `tenants` section, once, with the base credentials (unchanged).
 2. Resolve the targets (unchanged), and resolve every source once (step 1).
-3. `applyMicroservicesFirst` for the targets that need it. Uploading the microservice happens once; the per-target subscription calls run concurrently, bounded by `--target-concurrency`.
+3. `applyMicroservicesFirst` for the targets that need it. Uploading the microservice happens once; the per-target subscription calls run concurrently, bounded by `--workers`.
 4. Provision credentials. The subscription loop over the targets in `resolveServiceUserCredentials` runs concurrently with the same bound. Fetching the service users stays a single call.
-5. **Apply the targets with a worker pool of `--target-concurrency` workers.** Each worker runs `applyTarget` for one target at a time: the global pre hooks, every section in `SectionOrder`, the deferred deletes and the post hooks. The order of sections within one target is unchanged.
+5. **Apply the targets with a worker pool of `--workers` workers.** Each worker runs `applyTarget` for one target at a time: the global pre hooks, every section in `SectionOrder`, the deferred deletes and the post hooks. The order of sections within one target is unchanged.
 6. Wait for the uploaded microservices, once (unchanged).
 7. Release the credentials, once (unchanged).
 
@@ -196,7 +196,7 @@ Lines of concurrent targets must not interleave in a way that can't be read. Pro
 
 ### Hooks
 
-Hooks run per target, so with `--target-concurrency` above 1, hooks of different targets can run at the same time. A hook which writes to a fixed file or depends on global state may break. The documentation will say so, and the hooks already get the target's tenant in their environment (`hookEnv`), which lets a hook use per-tenant paths. If this turns out to be a common problem, a `hooks.serial: true` option could make hooks take a run-wide lock; it is not part of this proposal.
+Hooks run per target, so with `--workers` above 1, hooks of different targets can run at the same time. A hook which writes to a fixed file or depends on global state may break. The documentation will say so, and the hooks already get the target's tenant in their environment (`hookEnv`), which lets a hook use per-tenant paths. If this turns out to be a common problem, a `hooks.serial: true` option could make hooks take a run-wide lock; it is not part of this proposal.
 
 ### Load on the platform
 
@@ -219,7 +219,7 @@ All targets live on the same Cumulocity instance in most setups. Parallel target
 | 0 | Per-target and per-section timings in the JSON report | None | Yes |
 | 1 | Fetch every external resource once per run, stop on rate limits, resolve before the first target | Low | Yes |
 | 2 | Per-target state split, no behavior change | Medium (wide refactor, covered by existing tests) | Yes |
-| 3 | `--target-concurrency` and `targets.concurrency`, default 1 | Medium (output, hooks, platform load) | Needs steps 1 and 2 |
+| 3 | `--workers` and `targets.workers`, default 1 | Medium (output, hooks, platform load) | Needs steps 1 and 2 |
 
 Tests to add:
 
@@ -230,4 +230,4 @@ Tests to add:
 
 1. Should a failure stop new targets from starting (proposed), or should the run continue to all targets and report every failure at the end, which suits a drift check with `--dry --fail-on-change` better? An option `--keep-going` could select the second.
 2. Is grouped output (proposed) acceptable in CI, or do users prefer live, prefixed lines everywhere?
-3. Should the default of `--target-concurrency` become larger than 1 once it has been used for a while?
+3. Should the default of `--workers` become larger than 1 once it has been used for a while?

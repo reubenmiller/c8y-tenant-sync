@@ -23,7 +23,14 @@ type Runtime struct {
 	// c8y does not pass the session password to extensions, so it is used
 	// when the session has no token
 	AuthorizationHeader string
+	// Workers is the go-c8y-cli workers setting (C8Y_SETTINGS_DEFAULTS_WORKERS),
+	// as given (empty when not set)
+	Workers string
 }
+
+// EnvWorkers is the go-c8y-cli workers setting, which sets the number of
+// targets applied at the same time when --workers is not given
+const EnvWorkers = "C8Y_SETTINGS_DEFAULTS_WORKERS"
 
 // RuntimeFromEnv reads the go-c8y-cli runtime context from the environment
 func RuntimeFromEnv() Runtime {
@@ -37,10 +44,12 @@ func runtimeFromLookup(lookup func(string) (string, bool)) Runtime {
 		return b
 	}
 	header, _ := lookup("C8Y_HEADER_AUTHORIZATION")
+	workers, _ := lookup(EnvWorkers)
 	return Runtime{
 		DryRun:              boolValue("C8Y_SETTINGS_DEFAULTS_DRY"),
 		Insecure:            boolValue("C8Y_SETTINGS_DEFAULTS_INSECURE"),
 		AuthorizationHeader: strings.TrimSpace(header),
+		Workers:             strings.TrimSpace(workers),
 	}
 }
 

@@ -314,7 +314,7 @@ func TestApplyPrefetchesSourcesOnceForAllTargets(t *testing.T) {
 	s := &Syncer{
 		DryRun:   true,
 		Resolver: NewSourceResolver(t.TempDir(), t.TempDir(), true),
-		Targets:  &TargetsSpec{Tenants: []string{"t1", "t2", "t3"}, Concurrency: intPtr(3)},
+		Targets:  &TargetsSpec{Tenants: []string{"t1", "t2", "t3"}, Workers: intPtr(3)},
 	}
 	s.Resolver.HTTPClient = &http.Client{}
 	s.Resolver.GitHubAPI = github.server.URL
@@ -394,55 +394,55 @@ func TestRetryFailedForgetsFailedSourceLookups(t *testing.T) {
 	assert.True(t, created, "the retry resolved the source: %+v", s.Results)
 }
 
-func TestTargetConcurrencyValidation(t *testing.T) {
+func TestWorkersValidation(t *testing.T) {
 	for _, value := range []int{0, 21, -1} {
-		err := (&TargetsSpec{Concurrency: intPtr(value)}).Validate()
-		assert.ErrorContains(t, err, "concurrency must be between 1 and 20", value)
+		err := (&TargetsSpec{Workers: intPtr(value)}).Validate()
+		assert.ErrorContains(t, err, "workers must be between 1 and 20", value)
 	}
 	for _, value := range []int{1, 4, 20} {
-		assert.NoError(t, (&TargetsSpec{Concurrency: intPtr(value)}).Validate())
+		assert.NoError(t, (&TargetsSpec{Workers: intPtr(value)}).Validate())
 	}
-	assert.Equal(t, 1, (*TargetsSpec)(nil).TargetConcurrency())
-	assert.Equal(t, 1, (&TargetsSpec{}).TargetConcurrency())
-	assert.Equal(t, 4, (&TargetsSpec{Concurrency: intPtr(4)}).TargetConcurrency())
+	assert.Equal(t, 1, (*TargetsSpec)(nil).WorkerCount())
+	assert.Equal(t, 1, (&TargetsSpec{}).WorkerCount())
+	assert.Equal(t, 4, (&TargetsSpec{Workers: intPtr(4)}).WorkerCount())
 }
 
-func TestTargetConcurrencyFlagOverridesTheManifest(t *testing.T) {
-	manifestSpec := &TargetsSpec{AllChildren: true, Concurrency: intPtr(2)}
+func TestWorkersFlagOverridesTheManifest(t *testing.T) {
+	manifestSpec := &TargetsSpec{AllChildren: true, Workers: intPtr(2)}
 
 	spec := mergeTargetOverrides(manifestSpec, nil, "", intPtr(5))
 	require.NotNil(t, spec)
-	assert.Equal(t, 5, spec.TargetConcurrency())
+	assert.Equal(t, 5, spec.WorkerCount())
 	assert.True(t, spec.AllChildren, "the selection of the manifest is kept")
-	assert.Equal(t, 2, manifestSpec.TargetConcurrency(), "the manifest is not changed")
+	assert.Equal(t, 2, manifestSpec.WorkerCount(), "the manifest is not changed")
 
 	spec = mergeTargetOverrides(manifestSpec, &TargetsSpec{Tenants: []string{"t1"}}, "", nil)
-	assert.Equal(t, 2, spec.TargetConcurrency(), "a target flag keeps the manifest's concurrency")
+	assert.Equal(t, 2, spec.WorkerCount(), "a target flag keeps the manifest's workers")
 
 	spec = mergeTargetOverrides(nil, nil, "", intPtr(3))
-	assert.Equal(t, 3, spec.TargetConcurrency())
+	assert.Equal(t, 3, spec.WorkerCount())
 	assert.False(t, spec.HasRemoteSelection())
 }
 
-func TestRunTargetConcurrencyFlagValidation(t *testing.T) {
+func TestRunWorkersFlagValidation(t *testing.T) {
 	dir := t.TempDir()
 	manifest := filepath.Join(dir, "tenant.yaml")
 	invalid := filepath.Join(dir, "invalid.yaml")
-	require.NoError(t, os.WriteFile(manifest, []byte("targets:\n  concurrency: 2\n"), 0o600))
-	require.NoError(t, os.WriteFile(invalid, []byte("targets:\n  concurrency: 21\n"), 0o600))
+	require.NoError(t, os.WriteFile(manifest, []byte("targets:\n  workers: 2\n"), 0o600))
+	require.NoError(t, os.WriteFile(invalid, []byte("targets:\n  workers: 21\n"), 0o600))
 	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
 
 	for _, value := range []string{"0", "21"} {
 		var err error
-		captureStdio(t, func() { err = runRoot(t, "run", manifest, "--target-concurrency", value) })
-		assert.ErrorContains(t, err, "--target-concurrency must be between 1 and 20, got "+value)
+		captureStdio(t, func() { err = runRoot(t, "run", manifest, "--workers", value) })
+		assert.ErrorContains(t, err, "--workers must be between 1 and 20, got "+value)
 	}
 
 	var err error
 	captureStdio(t, func() { err = runRoot(t, "run", invalid) })
-	assert.ErrorContains(t, err, "concurrency must be between 1 and 20, got 21", "the manifest value is checked")
+	assert.ErrorContains(t, err, "workers must be between 1 and 20, got 21", "the manifest value is checked")
 
-	captureStdio(t, func() { err = runRoot(t, "run", manifest, "--target-concurrency", "20") })
+	captureStdio(t, func() { err = runRoot(t, "run", manifest, "--workers", "20") })
 	assert.NoError(t, err)
 }
 
@@ -507,4 +507,58 @@ func TestLinePrefixWriter(t *testing.T) {
 	_, _ = w.Write([]byte("d"))
 	w.Flush()
 	assert.Equal(t, "[t1] a\n[t1] bc\n[t1] d\n", out.String())
+}
+
+// --workers wins over the go-c8y-cli workers setting, which wins over the
+// manifest. A setting above the maximum is capped, an invalid one fails.
+func TestResolveWorkers(t *testing.T) {
+	got, err := resolveWorkers(intPtr(3), "7")
+	require.NoError(t, err)
+	assert.Equal(t, 3, *got, "the flag wins over the setting")
+
+	got, err = resolveWorkers(nil, "7")
+	require.NoError(t, err)
+	assert.Equal(t, 7, *got, "the setting applies without the flag")
+
+	got, err = resolveWorkers(nil, "")
+	require.NoError(t, err)
+	assert.Nil(t, got, "the manifest applies without the flag and the setting")
+
+	captureStdio(t, func() { got, err = resolveWorkers(nil, "50") })
+	require.NoError(t, err)
+	assert.Equal(t, MaxWorkers, *got, "a larger setting is capped")
+
+	for _, value := range []string{"0", "-1", "four"} {
+		_, err = resolveWorkers(nil, value)
+		assert.ErrorContains(t, err, "invalid C8Y_SETTINGS_DEFAULTS_WORKERS", value)
+	}
+	_, err = resolveWorkers(intPtr(21), "")
+	assert.ErrorContains(t, err, "--workers must be between 1 and 20, got 21")
+
+	spec := mergeTargetOverrides(&TargetsSpec{AllChildren: true, Workers: intPtr(2)}, nil, "", intPtr(7))
+	assert.Equal(t, 7, spec.WorkerCount(), "the setting overrides targets.workers")
+}
+
+// The go-c8y-cli workers setting is read from the environment and applied by
+// the run command
+func TestRunReadsTheWorkersSetting(t *testing.T) {
+	assert.Equal(t, "4", runtimeFromLookup(func(key string) (string, bool) {
+		if key == EnvWorkers {
+			return " 4 ", true
+		}
+		return "", false
+	}).Workers)
+
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte("targets:\n  workers: 2\n"), 0o600))
+	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
+	t.Setenv(EnvWorkers, "nope")
+
+	var err error
+	captureStdio(t, func() { err = runRoot(t, "run", manifest) })
+	assert.ErrorContains(t, err, `invalid C8Y_SETTINGS_DEFAULTS_WORKERS "nope"`)
+
+	captureStdio(t, func() { err = runRoot(t, "run", manifest, "--workers", "2") })
+	assert.NoError(t, err, "the flag wins, so the setting is not read")
 }

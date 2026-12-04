@@ -178,7 +178,7 @@ type Syncer struct {
 	Verbose bool
 
 	// targetConcurrency is the number of targets the run applies at the
-	// same time (targets.concurrency or --target-concurrency; 0 or 1: one
+	// same time (targets.workers or --workers; 0 or 1: one
 	// after another)
 	targetConcurrency int
 
@@ -432,7 +432,7 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	if spec == nil {
 		spec = manifest.Targets
 	}
-	s.targetConcurrency = spec.TargetConcurrency()
+	s.targetConcurrency = spec.WorkerCount()
 
 	var targets []Target
 	if s.DryRun {

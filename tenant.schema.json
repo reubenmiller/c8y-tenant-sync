@@ -3020,11 +3020,11 @@
           "$ref": "#/$defs/TargetCredentials",
           "description": "How credentials for the other tenants are obtained (defaults to the serviceUser mode)"
         },
-        "concurrency": {
+        "workers": {
           "type": "integer",
           "maximum": 20,
           "minimum": 1,
-          "description": "Number of target tenants applied at the same time (default 1: one after another). Hooks of different targets may then run at the same time. --target-concurrency overrides it"
+          "description": "Number of target tenants applied at the same time (default 1: one after another). Hooks of different targets may then run at the same time. The --workers flag of go-c8y-cli overrides it"
         }
       },
       "additionalProperties": false,

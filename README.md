@@ -170,8 +170,8 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--dry` | | Preview changes without applying them |
 | `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
 | `--force` | | Replace existing version binaries / configuration files |
-| `--concurrency` | `5` | Concurrent software version uploads per target tenant (1–20); with `--target-concurrency`, the worst case is the product of both |
-| `--target-concurrency` | `1` | Number of target tenants applied at the same time (1–20; overrides `targets.concurrency`), see [Applying targets concurrently](#applying-targets-concurrently) |
+| `--concurrency` | `5` | Concurrent software version uploads per target tenant (1–20); with `--workers`, the worst case is the product of both |
+| `--workers` | `1` | Number of target tenants applied at the same time (1–20; overrides `C8Y_SETTINGS_DEFAULTS_WORKERS` and `targets.workers`), the same flag go-c8y-cli uses for its own workers, see [Applying targets concurrently](#applying-targets-concurrently) |
 | `--target` | | Apply to a tenant referenced by ID or domain; repeatable or comma-separated (overrides the manifest `targets` section) |
 | `--all-children` | | Apply to all child tenants of the current tenant (overrides the manifest `targets` section) |
 | `--target-selector` | | Apply to tenants matching criteria, e.g. `domain=*.example.com,company=ACME` (overrides the manifest `targets` section) |
@@ -2346,17 +2346,21 @@ targets:
 
 #### Applying targets concurrently
 
-By default the targets are applied one after another. `targets.concurrency` (or `--target-concurrency`, which overrides it) applies several targets at the same time, which shortens runs over many tenants, since most of the time is spent waiting on the platform:
+By default the targets are applied one after another. `targets.workers` applies several targets at the same time, which shortens runs over many tenants, since most of the time is spent waiting on the platform:
 
 ```yaml
 targets:
   allChildren: true
-  concurrency: 4 # default 1 (one after another); 1 to 20
+  workers: 4 # default 1 (one after another); 1 to 20
 ```
 
+The `--workers` flag, which go-c8y-cli uses for its own concurrent requests, overrides it:
+
 ```bash
-c8y tenant-sync run tenant.yaml --all-children --target-concurrency 4
+c8y tenant-sync run tenant.yaml --all-children --workers 4
 ```
+
+Give `--workers` after `tenant-sync`: go-c8y-cli does not pass its own flags placed before the extension name to extensions, except `--dry` and `--insecure`. Without the flag, the go-c8y-cli workers setting `C8Y_SETTINGS_DEFAULTS_WORKERS` applies, then `targets.workers`. A setting above 20 is capped at 20 with a warning, since go-c8y-cli allows more workers for its own commands.
 
 - **Order.** The `tenants` section still runs once first, then the targets are resolved and every [source](#sources) is resolved once. Microservices and web applications owned by the parent tenant are still created and uploaded once: a target which needs one while another target uploads it waits for that upload. The sections of one target run in the usual order.
 - **Failures.** A failing target stops only itself, but no further targets are started after it, so a broken manifest is not applied to the whole fleet. The targets already running finish. The run fails with the errors of every failed target, each naming its tenant, and [`--retry-failed`](#retrying-failed-items) applies the failed sections of each target again. Ctrl+C stops all targets, and the credentials are still released.
@@ -2450,7 +2454,7 @@ c8y tenant-sync run customer-a.yaml
 
 ### Hooks
 
-Pre and post hooks run arbitrary commands around the sync, for example go-c8y-cli calls for anything outside the manifest's scope. Hooks execute via `sh -c` from the manifest directory with the current environment (including the `C8Y_*` session variables) passed through. A failing pre hook aborts the run; post hooks always run (also after section failures) and their failures are reported without aborting. Hooks run regardless of `--only`, and are only printed (not executed) in dry-run mode. In multi-tenant runs hooks execute once per target tenant (with [`targets.concurrency`](#applying-targets-concurrently) above 1, the hooks of different targets may run at the same time), with `C8Y_TENANT`, `C8Y_USERNAME` and `C8Y_PASSWORD` overridden to that tenant's resolved credentials (and `C8Y_TOKEN` cleared).
+Pre and post hooks run arbitrary commands around the sync, for example go-c8y-cli calls for anything outside the manifest's scope. Hooks execute via `sh -c` from the manifest directory with the current environment (including the `C8Y_*` session variables) passed through. A failing pre hook aborts the run; post hooks always run (also after section failures) and their failures are reported without aborting. Hooks run regardless of `--only`, and are only printed (not executed) in dry-run mode. In multi-tenant runs hooks execute once per target tenant (with [`targets.workers`](#applying-targets-concurrently) above 1, the hooks of different targets may run at the same time), with `C8Y_TENANT`, `C8Y_USERNAME` and `C8Y_PASSWORD` overridden to that tenant's resolved credentials (and `C8Y_TOKEN` cleared).
 
 ```yaml
 hooks:

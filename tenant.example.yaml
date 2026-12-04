@@ -40,7 +40,7 @@
 #   selector:
 #     domain: "*.iot.example.com" # glob matched against the tenant domain
 #     company: ACME               # exact company name
-#   concurrency: 1                # targets applied at the same time (1-20; --target-concurrency overrides it)
+#   workers: 1                    # targets applied at the same time (1-20; c8y's --workers overrides it)
 #   credentials:
 #     mode: serviceUser           # serviceUser (default) | sessions | tenantAdmin (admin credentials of the tenants section) | auto (tenantAdmin where known, else serviceUser)
 #     application: ""             # serviceUser mode: empty = temporary microservice (unique name), deleted after the run

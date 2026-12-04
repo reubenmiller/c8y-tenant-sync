@@ -13,6 +13,8 @@ import (
 func TestMain(m *testing.M) {
 	os.Unsetenv(EnvGitHubActions)
 	os.Unsetenv(EnvGitHubStepSummary)
+	// A workers setting of the shell running the tests must not apply
+	os.Unsetenv(EnvWorkers)
 	os.Exit(m.Run())
 }
 

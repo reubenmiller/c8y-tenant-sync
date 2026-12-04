@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,9 +25,9 @@ type runOptions struct {
 	dryRun      bool
 	force       bool
 	concurrency int
-	// targetConcurrency is nil unless --target-concurrency was given (the
-	// manifest's targets.concurrency applies otherwise)
-	targetConcurrency *int
+	// workers is nil unless --workers was given (C8Y_SETTINGS_DEFAULTS_WORKERS
+	// or the manifest's targets.workers applies otherwise)
+	workers           *int
 	verbose           bool
 	debug             bool
 	targets           []string
@@ -82,7 +83,7 @@ current directory.`,
 			example{"run tenant.yaml --only firmware,deviceProfiles", "Apply only the firmware and device profile sections"},
 			example{"run tenant.yaml --force", "Replace existing version binaries and configuration files"},
 			example{"run tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
-			example{"run tenant.yaml --all-children --target-concurrency 4", "Apply the manifest to all child tenants, four tenants at a time"},
+			example{"run tenant.yaml --all-children --workers 4", "Apply the manifest to all child tenants, four tenants at a time"},
 			example{"run tenant.yaml --target-selector \"domain=*.example.com\"", "Apply the manifest to the tenants with a matching domain"},
 			example{"run tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
@@ -101,8 +102,8 @@ current directory.`,
 			if !cmd.Flags().Changed("timeout") {
 				opts.timeout = nil
 			}
-			if !cmd.Flags().Changed("target-concurrency") {
-				opts.targetConcurrency = nil
+			if !cmd.Flags().Changed("workers") {
+				opts.workers = nil
 			}
 			return runSync(opts, args)
 		},
@@ -117,8 +118,8 @@ current directory.`,
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to apply (default: all). Sections: "+strings.Join(SectionOrder, ", "))
 	flags.BoolVar(&opts.dryRun, "dry", false, "Preview the changes without applying them")
 	flags.BoolVar(&opts.force, "force", false, "Replace existing version binaries and configuration files")
-	flags.IntVar(&opts.concurrency, "concurrency", 5, "Number of concurrent software version uploads per target tenant (1-20). With --target-concurrency, the worst case of concurrent uploads is the product of both")
-	opts.targetConcurrency = flags.Int("target-concurrency", 1, fmt.Sprintf("Number of target tenants applied at the same time (1-%d; overrides targets.concurrency). Hooks of different targets may run at the same time, and the worst case of concurrent software uploads is this value times --concurrency", MaxTargetConcurrency))
+	flags.IntVar(&opts.concurrency, "concurrency", 5, "Number of concurrent software version uploads per target tenant (1-20). With --workers, the worst case of concurrent uploads is the product of both")
+	opts.workers = flags.Int("workers", 1, fmt.Sprintf("Number of target tenants applied at the same time (1-%d; overrides C8Y_SETTINGS_DEFAULTS_WORKERS and targets.workers). Hooks of different targets may run at the same time, and the worst case of concurrent software uploads is this value times --concurrency", MaxWorkers))
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
 	flags.BoolVar(&opts.allChildren, "all-children", false, "Apply to all child tenants of the current tenant (overrides the manifest targets section)")
@@ -240,10 +241,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 			return err
 		}
 	}
-	if opts.targetConcurrency != nil && (*opts.targetConcurrency < 1 || *opts.targetConcurrency > MaxTargetConcurrency) {
-		return fmt.Errorf("--target-concurrency must be between 1 and %d, got %d", MaxTargetConcurrency, *opts.targetConcurrency)
+	workers, err := resolveWorkers(opts.workers, runtime.Workers)
+	if err != nil {
+		return err
 	}
-	targets = mergeTargetOverrides(manifest.Targets, targets, opts.credentialsMode, opts.targetConcurrency)
+	targets = mergeTargetOverrides(manifest.Targets, targets, opts.credentialsMode, workers)
 	if err := targets.Validate(); err != nil {
 		return fmt.Errorf("invalid targets: %w", err)
 	}
@@ -484,17 +486,45 @@ func targetsFromFlags(targets []string, allChildren bool, selector string) (*Tar
 	return spec, nil
 }
 
+// resolveWorkers returns the number of targets applied at the same time
+// which overrides the manifest's targets.workers: the --workers flag (nil:
+// not given), else the go-c8y-cli workers setting (C8Y_SETTINGS_DEFAULTS_WORKERS,
+// empty: not set), else nil. A flag outside 1-MaxWorkers is an error. The
+// setting is shared with other c8y commands (which allow more workers), so
+// a larger value is capped at MaxWorkers with a warning, like c8y caps its
+// own workers.
+func resolveWorkers(flag *int, setting string) (*int, error) {
+	if flag != nil {
+		if *flag < 1 || *flag > MaxWorkers {
+			return nil, fmt.Errorf("--workers must be between 1 and %d, got %d", MaxWorkers, *flag)
+		}
+		return flag, nil
+	}
+	if setting == "" {
+		return nil, nil
+	}
+	value, err := strconv.Atoi(setting)
+	if err != nil || value < 1 {
+		return nil, fmt.Errorf("invalid %s %q: expected a whole number of at least 1", EnvWorkers, setting)
+	}
+	if value > MaxWorkers {
+		fmt.Fprintf(os.Stderr, "⚠️  %s=%d exceeds the maximum of %d workers for tenant-sync, using %d\n", EnvWorkers, value, MaxWorkers, MaxWorkers)
+		value = MaxWorkers
+	}
+	return &value, nil
+}
+
 // mergeTargetOverrides combines the manifest targets section with the CLI
 // overrides: any target selection flag replaces the manifest's selection
-// entirely (but keeps its credentials config and concurrency),
+// entirely (but keeps its credentials config and workers),
 // --credentials-mode overrides the credentials mode and
-// --target-concurrency (nil: not given) the concurrency. Returns nil when
+// --workers (nil: not given) the number of workers. Returns nil when
 // nothing overrides the manifest.
-func mergeTargetOverrides(fromManifest, fromFlags *TargetsSpec, credentialsMode string, concurrency *int) *TargetsSpec {
+func mergeTargetOverrides(fromManifest, fromFlags *TargetsSpec, credentialsMode string, workers *int) *TargetsSpec {
 	spec := fromFlags
 	if spec != nil && fromManifest != nil {
 		spec.Credentials = fromManifest.Credentials
-		spec.Concurrency = fromManifest.Concurrency
+		spec.Workers = fromManifest.Workers
 	}
 	// ensure makes spec a spec of its own to change (a clone of the
 	// manifest section, or a new one)
@@ -510,10 +540,10 @@ func mergeTargetOverrides(fromManifest, fromFlags *TargetsSpec, credentialsMode 
 		}
 	}
 
-	if concurrency != nil {
+	if workers != nil {
 		ensure()
-		value := *concurrency
-		spec.Concurrency = &value
+		value := *workers
+		spec.Workers = &value
 	}
 	if credentialsMode != "" {
 		ensure()

@@ -38,6 +38,9 @@ type targetRun struct {
 	// tenant, which the applications owned by the target use instead of the
 	// catalog of the tenant running the sync
 	targetCatalog *extensionCatalogCache
+	// progress receives the sections the target starts and its end (nil:
+	// not followed)
+	progress *targetProgress
 }
 
 // extensionCatalogCache is a cached extension catalog (plugins is nil when

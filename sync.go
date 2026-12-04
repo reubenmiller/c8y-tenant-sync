@@ -177,6 +177,19 @@ type Syncer struct {
 	// (set from --verbose and --debug)
 	Verbose bool
 
+	// GitHubActions wraps the output block of each finished target in a
+	// GitHub Actions group, with an error annotation for a failed target,
+	// when several targets are applied with plain output
+	GitHubActions bool
+
+	// HeartbeatInterval is the time between two heartbeat lines while
+	// several targets are applied with plain output (0: 30s)
+	HeartbeatInterval time.Duration
+
+	// live shows the progress of the targets as bars on the terminal (nil:
+	// plain output)
+	live *liveView
+
 	// targetConcurrency is the number of targets the run applies at the
 	// same time (targets.workers or --workers; 0 or 1: one
 	// after another)
@@ -506,18 +519,21 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 // targets already running finish (see forEachTarget).
 func (s *Syncer) applyTargets(ctx context.Context, manifest *Manifest, targets []Target, only []string) error {
 	limit := min(max(s.targetConcurrency, 1), len(targets))
+	phase := s.startPhase(ctx, "Tenants", len(targets), limit, true)
+	defer phase.end()
 	return forEachTarget(ctx, len(targets), limit, func(i int) error {
-		return s.runTarget(ctx, manifest, &targets[i], only, limit > 1)
+		return s.runTarget(ctx, manifest, &targets[i], only, phase)
 	})
 }
 
 // runTarget applies the manifest to one target through its own view of the
 // Syncer, which shares the run state (results, caches) with the other
-// targets. concurrent is set when other targets are applied at the same
-// time: the output of the target is then grouped (or prefixed, see
-// withTargetOutput) and its error names the tenant.
-func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Target, only []string, concurrent bool) error {
+// targets. When other targets of the phase are applied at the same time,
+// the output of the target is grouped (or prefixed, see withTargetOutput)
+// and its error names the tenant.
+func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Target, only []string, phase *targetPhase) error {
 	view := s.forTarget(target)
+	concurrent := phase.concurrent()
 	if concurrent {
 		// Log lines (on stderr) are not grouped with the output of the
 		// target, so they name its tenant
@@ -527,7 +543,7 @@ func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Targ
 	if target.Auth != nil {
 		targetCtx = api.WithAuth(ctx, *target.Auth)
 	}
-	return s.withTargetOutput(view, concurrent, func() error {
+	return s.withTargetOutput(view, phase, func() error {
 		if s.multiTarget {
 			fmt.Fprintf(view.output(), "\n🏢 Tenant: %s\n", target.Description())
 		}
@@ -566,15 +582,9 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 	// Post hooks run even when a section fails, so cleanup-style hooks
 	// always get a chance to execute
 	defer s.runHooks(ctx, "post", manifest.Hooks.Post)
-	for _, section := range SectionOrder {
-		if section == SectionTenants || !sectionEnabled(only, section) {
-			// The tenants section runs once before the targets (see Apply)
-			continue
-		}
-		if section == SectionMicroservices && s.activeTarget != nil && s.microservicesApplied[s.activeTarget.Label()] {
-			// It ran before the target's credentials were provisioned
-			continue
-		}
+	sections := s.targetSectionOrder(only)
+	for i, section := range sections {
+		s.progress.sectionStarted(section, i+1, len(sections))
 
 		// Section hooks run around the section (and only when the section
 		// itself runs). Like the global hooks, a failing pre hook aborts and
@@ -661,6 +671,24 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 	return nil
 }
 
+// targetSectionOrder returns the sections applyTarget runs for the active
+// target, in order
+func (s *Syncer) targetSectionOrder(only []string) []string {
+	var sections []string
+	for _, section := range SectionOrder {
+		if section == SectionTenants || !sectionEnabled(only, section) {
+			// The tenants section runs once before the targets (see Apply)
+			continue
+		}
+		if section == SectionMicroservices && s.activeTarget != nil && s.microservicesApplied[s.activeTarget.Label()] {
+			// It ran before the target's credentials were provisioned
+			continue
+		}
+		sections = append(sections, section)
+	}
+	return sections
+}
+
 // applyMicroservicesFirst runs the microservices section for every target
 // which needs its own credentials, before the credentials are provisioned.
 // The section only uses the base credentials. Some roles the service users
@@ -696,13 +724,16 @@ func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest
 	var mu sync.Mutex
 	applied := map[string]bool{}
 	limit := min(max(s.targetConcurrency, 1), len(pending))
+	phase := s.startPhase(ctx, "Microservices", len(pending), limit, false)
+	defer phase.end()
 	err := forEachTarget(ctx, len(pending), limit, func(i int) error {
 		target := pending[i]
 		view := s.forTarget(target)
-		err := s.withTargetOutput(view, limit > 1, func() error {
+		err := s.withTargetOutput(view, phase, func() error {
 			if s.multiTarget {
 				fmt.Fprintf(view.output(), "\n🏢 Tenant: %s\n", target.Description())
 			}
+			view.progress.sectionStarted(SectionMicroservices, 1, 1)
 			started := time.Now()
 			sectionHooks := manifest.Hooks.Sections[SectionMicroservices]
 			if err := view.runHooks(ctx, "sections."+SectionMicroservices+".pre", sectionHooks.Pre); err != nil {
@@ -727,6 +758,7 @@ func (s *Syncer) applyMicroservicesFirst(ctx context.Context, manifest *Manifest
 		}
 		return err
 	})
+	phase.end()
 	if len(applied) > 0 {
 		if s.microservicesApplied == nil {
 			s.microservicesApplied = map[string]bool{}

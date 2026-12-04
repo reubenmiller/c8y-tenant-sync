@@ -100,48 +100,81 @@ func (p *targetPanic) Unwrap() error {
 	return err
 }
 
-// withTargetOutput runs fn, which applies a target through view. Unless
-// concurrent, it only runs fn. When other targets are applied at the same
-// time, the output of view is either buffered and printed as one block
-// when the target ends, or with Verbose printed as it happens with each
-// line prefixed with the tenant. A one-line progress message is printed
-// when the target starts and ends.
-func (s *Syncer) withTargetOutput(view *Syncer, concurrent bool, fn func() error) error {
-	if !concurrent || view.activeTarget == nil {
+// withTargetOutput runs fn, which applies a target through view, and
+// reports its progress to the phase.
+//
+// When other targets are applied at the same time, the output of view is
+// either buffered and printed as one block when the target ends, or with
+// Verbose printed as it happens with each line prefixed with the tenant.
+// With plain output, a one-line progress message is printed when the
+// target starts and ends; the live view shows the running targets instead.
+//
+// Targets applied one after another print their output as it happens,
+// except in GitHub Actions with plain output and several targets, where
+// each block is buffered too, to wrap it in a group.
+func (s *Syncer) withTargetOutput(view *Syncer, phase *targetPhase, fn func() error) error {
+	target := view.activeTarget
+	if target == nil {
 		return fn()
 	}
+	view.progress = phase.start(target)
+	live := s.live != nil
+	concurrent := phase.concurrent()
+	github := !live && s.GitHubActions && phase.targets() > 1 && !(concurrent && s.Verbose)
+	if !concurrent && !github {
+		err := fn()
+		view.progress.finish(err)
+		return err
+	}
+
 	st := s.state()
-	label := view.activeTarget.Label()
+	name := target.ShortDescription()
 	out := s.output()
 	started := time.Now()
-	s.printProgress("▶ %s started\n", label)
+	if concurrent && !live {
+		s.printProgress("▶ %s started\n", name)
+	}
 
-	var block *lockedBuffer
-	var prefixed *linePrefixWriter
-	if s.Verbose {
-		prefixed = &linePrefixWriter{w: out, mu: &st.outMu, prefix: "[" + label + "] "}
+	if concurrent && s.Verbose {
+		prefixed := &linePrefixWriter{w: out, mu: &st.outMu, prefix: "[" + target.Label() + "] "}
 		view.out = prefixed
-	} else {
-		block = &lockedBuffer{}
-		view.out = block
-	}
-
-	err := fn()
-
-	status := fmt.Sprintf("✓ %s done (%.1fs)\n", label, time.Since(started).Seconds())
-	if err != nil {
-		status = fmt.Sprintf("✗ %s failed (%.1fs)\n", label, time.Since(started).Seconds())
-	}
-	if prefixed != nil {
+		err := fn()
+		view.progress.finish(err)
 		prefixed.Flush()
-		s.printProgress("%s", status)
+		if !live {
+			s.printProgress("%s", targetStatusLine(name, time.Since(started), err))
+		}
 		return err
+	}
+
+	block := &lockedBuffer{}
+	view.out = block
+	err := fn()
+	elapsed := time.Since(started)
+	view.progress.finish(err)
+
+	var printed []byte
+	switch {
+	case github:
+		printed = githubGroup(name, elapsed, block.Bytes(), err)
+	case live:
+		printed = block.Bytes()
+	default:
+		printed = append([]byte(targetStatusLine(name, elapsed, err)), block.Bytes()...)
 	}
 	st.outMu.Lock()
 	defer st.outMu.Unlock()
-	fmt.Fprint(out, status)
-	_, _ = out.Write(block.Bytes())
+	_, _ = out.Write(printed)
 	return err
+}
+
+// targetStatusLine is the line of plain output which tells that a target
+// ended, e.g. "✓ t1 (acme.example.com) done (1.2s)"
+func targetStatusLine(name string, elapsed time.Duration, err error) string {
+	if err != nil {
+		return fmt.Sprintf("✗ %s failed (%.1fs)\n", name, elapsed.Seconds())
+	}
+	return fmt.Sprintf("✓ %s done (%.1fs)\n", name, elapsed.Seconds())
 }
 
 // printProgress prints a progress message of the targets applied at the

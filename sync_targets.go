@@ -41,6 +41,25 @@ func (t Target) Label() string {
 	return "current"
 }
 
+// ShortDescription names the target in the progress lines: its ID with
+// its domain (or its company without a domain), e.g. "t12345
+// (acme.example.com)", or the ID alone
+func (t Target) ShortDescription() string {
+	if detail := t.shortDetail(); detail != "" {
+		return t.Label() + " (" + detail + ")"
+	}
+	return t.Label()
+}
+
+// shortDetail is the domain of the target, else its company ("" when
+// neither is known)
+func (t Target) shortDetail() string {
+	if domain := strings.TrimSpace(t.Domain); domain != "" {
+		return domain
+	}
+	return strings.TrimSpace(t.Company)
+}
+
 // Description returns a human friendly description of the target, adding the
 // tenant's domain and company (when known) to its ID, e.g.
 // "t12345 (acme.example.com, Acme Corp, current tenant)"

@@ -96,6 +96,13 @@ func (w *redactingWriter) Flush() error {
 // client (which writes to os.Stderr directly). The returned function
 // restores them and flushes the remaining output; call it before exiting.
 func RedactStdio(redactor *Redactor) (restore func(), err error) {
+	return RedactStdioWith(redactor, nil)
+}
+
+// RedactStdioWith is RedactStdio with the masked output of os.Stdout and
+// os.Stderr written to wrap(original) (nil: the original itself), e.g. to
+// print it above the bars of the live view
+func RedactStdioWith(redactor *Redactor, wrap func(original *os.File) io.Writer) (restore func(), err error) {
 	type stream struct {
 		target   **os.File
 		original *os.File
@@ -114,7 +121,11 @@ func RedactStdio(redactor *Redactor) (restore func(), err error) {
 			return nil, err
 		}
 		s := &stream{target: target, original: *target, reader: reader, writer: writer, done: make(chan struct{})}
-		out := &redactingWriter{redactor: redactor, out: s.original}
+		var sink io.Writer = s.original
+		if wrap != nil {
+			sink = wrap(s.original)
+		}
+		out := &redactingWriter{redactor: redactor, out: sink}
 		go func() {
 			defer close(s.done)
 			_, _ = io.Copy(out, s.reader)

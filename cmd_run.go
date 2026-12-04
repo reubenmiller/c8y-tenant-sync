@@ -16,6 +16,7 @@ import (
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/authentication"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/tenants/currenttenant"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 // runOptions holds the flags of the run command
@@ -27,9 +28,12 @@ type runOptions struct {
 	concurrency int
 	// workers is nil unless --workers was given (C8Y_SETTINGS_DEFAULTS_WORKERS
 	// or the manifest's targets.workers applies otherwise)
-	workers           *int
-	verbose           bool
-	debug             bool
+	workers *int
+	verbose bool
+	debug   bool
+	// progress and noProgress force the live view or plain output
+	progress          bool
+	noProgress        bool
 	targets           []string
 	allChildren       bool
 	targetSelector    string
@@ -84,6 +88,7 @@ current directory.`,
 			example{"run tenant.yaml --force", "Replace existing version binaries and configuration files"},
 			example{"run tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
 			example{"run tenant.yaml --all-children --workers 4", "Apply the manifest to all child tenants, four tenants at a time"},
+			example{"run tenant.yaml --all-children --workers 4 --noProgress", "Apply to all child tenants four at a time, with plain output instead of the live progress view"},
 			example{"run tenant.yaml --target-selector \"domain=*.example.com\"", "Apply the manifest to the tenants with a matching domain"},
 			example{"run tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
@@ -122,6 +127,8 @@ current directory.`,
 	opts.workers = flags.Int("workers", 1, fmt.Sprintf("Number of target tenants applied at the same time (1-%d; overrides C8Y_SETTINGS_DEFAULTS_WORKERS and targets.workers). Hooks of different targets may run at the same time, and the worst case of concurrent software uploads is this value times --concurrency", MaxWorkers))
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
+	flags.BoolVar(&opts.progress, "progress", false, "Show the live progress view on stderr, also when it would be off (not a terminal, CI, --verbose)")
+	flags.BoolVar(&opts.noProgress, "noProgress", false, "Print plain output without the live progress view (default in CI, when stderr is not a terminal, and with "+EnvNoProgress+"=true)")
 	flags.BoolVar(&opts.allChildren, "all-children", false, "Apply to all child tenants of the current tenant (overrides the manifest targets section)")
 	flags.StringVar(&opts.targetSelector, "target-selector", "", "Apply to tenants matching criteria, e.g. domain=*.example.com,company=ACME (overrides the manifest targets section)")
 	flags.BoolVar(&opts.ignoreTargets, "ignore-targets", false, "Ignore the manifest targets section and apply the manifest to the current tenant only (e.g. when running from inside a target tenant)")
@@ -156,8 +163,20 @@ func runSync(opts *runOptions, args []string) (err error) {
 	// Mask secrets (generated values, passwords, tokens) in all output,
 	// including the HTTP debug output. It is set up before logging, which
 	// keeps a reference to os.Stderr
+	mode, err := detectProgressMode(progressInput{
+		StderrTTY:  term.IsTerminal(int(os.Stderr.Fd())),
+		Runtime:    runtime,
+		Progress:   opts.progress,
+		NoProgress: opts.noProgress,
+		Verbose:    opts.verbose || opts.debug,
+	})
+	if err != nil {
+		return err
+	}
+	live := newTerminalLiveView(mode, os.Stdout, os.Stderr)
+
 	redactor := &Redactor{}
-	restoreStdio, err := RedactStdio(redactor)
+	restoreStdio, err := RedactStdioWith(redactor, live.terminalWriter)
 	if err != nil {
 		return fmt.Errorf("failed to set up output masking: %w", err)
 	}
@@ -346,6 +365,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		Requests:     &requests,
 		RetryFailed:  opts.retryFailed,
 		RetryDelay:   opts.retryFailedDelay,
+
+		GitHubActions: runtime.GitHubActions,
+	}
+	if live != nil {
+		syncer.live = live.view
 	}
 
 	startTime := time.Now()

@@ -188,8 +188,10 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--retry-failed` | `0` | After the run, apply the sections with failed items again, up to this many times (0–10), see [Retrying failed items](#retrying-failed-items) |
 | `--retry-failed-delay` | `30s` | Wait before the first `--retry-failed` retry, doubled for each further one (at most 5m) |
 | `--wait` | `none` | Wait until the microservices uploaded in the run are ready: `none`, `deferred` or `blocking`; the default for entries without `wait.mode`, see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready) |
-| `--verbose` | | Detailed logging |
-| `--debug` | | Verbose logging + HTTP request/response details |
+| `--progress` | | Show the live progress view on stderr, also where it would be off (stderr not a terminal, CI, `--verbose`), see [Progress output](#progress-output) |
+| `--noProgress` | | Print plain output without the live progress view; can't be combined with `--progress`. The go-c8y-cli setting `C8Y_SETTINGS_DEFAULTS_NOPROGRESS=true` does the same |
+| `--verbose` | | Detailed logging (turns the live progress view off unless `--progress` is given) |
+| `--debug` | | Verbose logging + HTTP request/response details (turns the live progress view off unless `--progress` is given) |
 
 Sections are applied in a fixed order: child tenants (once, before the targets are resolved), tenant options, features, retention rules, Cumulocity CA, trusted certificates, certificate revocation lists, microservices, extensions, web applications, device groups, global roles, inventory roles, users, login options, software, firmware, configuration, SmartREST templates, device profiles, then commands. So users can be given roles created in the same run, profiles can reference repository items synced in the same run, and custom commands can build on everything the manifest declares.
 
@@ -2364,7 +2366,8 @@ Give `--workers` after `tenant-sync`: go-c8y-cli does not pass its own flags pla
 
 - **Order.** The `tenants` section still runs once first, then the targets are resolved and every [source](#sources) is resolved once. Microservices and web applications owned by the parent tenant are still created and uploaded once: a target which needs one while another target uploads it waits for that upload. The sections of one target run in the usual order.
 - **Failures.** A failing target stops only itself, but no further targets are started after it, so a broken manifest is not applied to the whole fleet. The targets already running finish. The run fails with the errors of every failed target, each naming its tenant, and [`--retry-failed`](#retrying-failed-items) applies the failed sections of each target again. Ctrl+C stops all targets, and the credentials are still released.
-- **Output.** The lines of each target are collected and printed as one block, headed by `🏢 Tenant: ...`, when the target is done; a progress line is printed when a target starts and ends (`▶ t12345 started`, `✓ t12345 done (12.3s)`, `✗ t12345 failed (12.3s)`). With `--verbose` or `--debug` the lines are printed as they happen instead, each prefixed with the tenant (`[t12345]`). Log lines on stderr (such as `Retrying request` warnings) are not grouped with their target; the retry warnings of Cumulocity requests name it with a `tenant=` attribute. The reports are the same as for a sequential run.
+- **Output.** The lines of each target are collected and printed as one block, headed by `🏢 Tenant: ...`, when the target is done. On a terminal the [live progress view](#progress-output) shows the running targets below the blocks. With plain output (CI, logs, `--noProgress`) a progress line is printed when a target starts and ends instead (`▶ t12345 (acme.example.com) started`, `✓ t12345 (acme.example.com) done (12.3s)`, `✗ t12345 (acme.example.com) failed (12.3s)`). With `--verbose` or `--debug` the lines are printed as they happen instead, each prefixed with the tenant ID (`[t12345]`). Log lines on stderr (such as `Retrying request` warnings) are not grouped with their target; the retry warnings of Cumulocity requests name it with a `tenant=` attribute. The reports are the same as for a sequential run.
+- **Progress.** See [Progress output](#progress-output) for the live view, the heartbeat lines of plain output and the GitHub Actions groups.
 - **Hooks.** Hooks run per target, so the hooks of different targets can run at the same time. A hook which writes to a fixed file or depends on global state may break: use per-tenant paths, for example with `$C8Y_TENANT`.
 - **Load on the platform.** All targets usually live on the same Cumulocity instance, so concurrent targets multiply the request rate. Values of 2 to 5 suit most fleets; measure before going higher. Software uploads within a target still use `--concurrency`, so the worst case of concurrent uploads is the product of both values. `429` responses are retried (see [Retries and timeouts](#retries-and-timeouts)).
 
@@ -2374,6 +2377,51 @@ In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `
 🏢 Tenant: t12345 (acme.eu-latest.cumulocity.com, Acme Corp)
   ✓ [microservices] t12345: cloud-remote-access (unchanged): not subscribed
   ↻ [features] t12345: mqtt-service.smartrest (updated): enabled
+```
+
+#### Progress output
+
+The run shows its progress in one of two ways. Results and the blocks of the targets always go to stdout; the progress goes to stderr.
+
+- **Live view** (on a terminal). A status area at the bottom of the terminal, drawn with the same progress bars as go-c8y-cli, shows an overall bar and a line per running target with its domain, the section it runs, how many of its sections have run, and its elapsed time. The finished target blocks are printed above it. When the run ends, fails or is stopped with Ctrl+C, the status area is removed and a final line is left in its place:
+
+  ```text
+   Tenants ██████████████░░░░░░░░░░  7/12  ✗ 1  ⏱ 1m42s
+   ⠹ t108 acme.example.com  software  5/21 sections  12s
+   ⠼ t109 beta.example.com  firmware  7/21 sections   9s
+
+  ✗ 12 tenants (1 failed) in 1m53s
+  ```
+
+  The live view is also used when the targets run one after another (`--workers 1`). With a single target it shows just the line of that target.
+
+- **Plain output** (CI, logs, files). Lines only, as described under [Applying targets concurrently](#applying-targets-concurrently). While more than one target runs, a heartbeat line is printed every 30 seconds, so a long run is never silent:
+
+  ```text
+  ⏳ 7/12 tenants done (1 failed), running: t108 acme.example.com (software), t109 beta.example.com (firmware)
+  ```
+
+  Inside GitHub Actions (`GITHUB_ACTIONS=true`) the block of each finished target is wrapped in a collapsible group named after the tenant, its outcome and its duration, and a failed target also gets an error annotation with the first line of its error. This applies to every run with more than one target, also one after another:
+
+  ```text
+  ::group::✓ t104 (acme.example.com) 14.2s
+  ...
+  ::endgroup::
+  ::error title=t105 (beta.example.com) failed::hooks.pre: gate: exit status 1
+  ```
+
+The live view is chosen automatically when all of these hold, otherwise the output is plain:
+
+- stderr is a terminal. The go-c8y-cli variable `C8Y_FORCE_STDERR_TTY` overrides the check (`true` treats stderr as a terminal, `false` as not).
+- No CI is detected: none of `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `TF_BUILD`, `JENKINS_URL` or `BUILD_NUMBER` is set to a value other than empty, `false` or `0`.
+- `TERM` is not `dumb`.
+- Neither `--verbose` nor `--debug` is given.
+- The go-c8y-cli setting `C8Y_SETTINGS_DEFAULTS_NOPROGRESS` is not `true`.
+
+`--progress` forces the live view and `--noProgress` forces plain output (giving both is an error). They mirror the go-c8y-cli flags of the same name, but give them after `tenant-sync`: go-c8y-cli does not pass them to extensions when they are placed before the extension name.
+
+```bash
+c8y tenant-sync run tenant.yaml --all-children --workers 4 --noProgress
 ```
 
 ### Provision child tenants

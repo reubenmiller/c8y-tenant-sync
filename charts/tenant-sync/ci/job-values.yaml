@@ -1,0 +1,11 @@
+credentials:
+  existingSecret: c8y-credentials
+manifest:
+  content:
+    tenantOptions:
+      - category: example
+        key: managed-by
+        value: tenant-sync
+extraArgs: [--retry-failed, "2", --wait, deferred]
+report:
+  enabled: true

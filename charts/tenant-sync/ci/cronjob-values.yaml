@@ -1,0 +1,19 @@
+credentials:
+  existingSecret: c8y-credentials
+  keys:
+    tenant: ""
+manifest:
+  existingConfigMap: tenant-manifest
+  file: prod.yaml
+sops:
+  existingSecret: sops-age
+job:
+  enabled: false
+cronJob:
+  enabled: true
+  schedule: "0 */6 * * *"
+  timeZone: Europe/Berlin
+data:
+  volume:
+    persistentVolumeClaim:
+      claimName: tenant-sync-data

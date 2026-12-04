@@ -141,7 +141,7 @@ func (s *Syncer) syncFirmwareItem(ctx context.Context, spec FirmwareSpec, name s
 		}
 
 		var result op.Result[jsonmodels.FirmwareVersion]
-		if s.Force {
+		if s.Replace {
 			result = s.Client.Repository.Firmware.Versions.UpsertByVersion(ctx, createOpts)
 		} else {
 			result = s.Client.Repository.Firmware.Versions.GetOrCreateVersion(ctx, createOpts)

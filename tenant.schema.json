@@ -472,9 +472,13 @@
             "mosquitto.conf"
           ]
         },
+        "replace": {
+          "type": "boolean",
+          "description": "Replace the configuration item and re-upload its file on every run (like --replace but only for this entry) so changed content is applied"
+        },
         "force": {
           "type": "boolean",
-          "description": "Replace the configuration item and re-upload its file on every run (like --force but only for this entry) so changed content is applied"
+          "description": "Deprecated: use replace (the same setting under its former name)"
         },
         "source": {
           "$ref": "#/$defs/Source",

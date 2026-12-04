@@ -186,6 +186,9 @@ func (a *attemptState) sectionDone(target *Target, section string, err error) {
 // Results holds one result per item: the result of its last attempt when
 // it failed before (with the number of attempts), else its first result.
 func (s *Syncer) ApplyWithRetries(ctx context.Context, manifest *Manifest, only []string) error {
+	if err := s.confirmRun(ctx, manifest, only); err != nil {
+		return err
+	}
 	err := s.applyAttempt(ctx, manifest, only, nil)
 	for retry := 1; retry <= s.RetryFailed; retry++ {
 		if s.DryRun || ctx.Err() != nil {

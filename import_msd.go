@@ -43,7 +43,7 @@ var msdNotImported = []struct {
 	{"RETRY_NUMBER", "use --retries or requests.retries"},
 	{"C8Y_SETTINGS_DEFAULTS_TIMEOUT", "use --timeout or requests.timeout"},
 	{"WAITING_TIME", "use --wait or microservices[].wait to wait until uploaded microservices are ready"},
-	{"FORCE_UPLOAD", "use --force for a single run"},
+	{"FORCE_UPLOAD", "use --replace for a single run"},
 	{"UI_PLUGINS_REALIGN_TAGS", "extension tags are always kept in sync"},
 	{"FORCE_UI_TAG_REALIGNMENT", "extension tags are always kept in sync"},
 	{"MICROSERVICE_APPKEY_MAPPING", "deprecated: set key on the microservices instead"},
@@ -189,7 +189,7 @@ func (imp *msdImport) source(variable, entry string, needsVersion bool) (*Source
 		}
 		imp.localFiles = true
 		if needsVersion && archiveVersionPattern.FindStringSubmatch(filename) == nil {
-			imp.warnf("%s: %s has no version in its filename: an existing binary is only replaced with --force", variable, full)
+			imp.warnf("%s: %s has no version in its filename: an existing binary is only replaced with --replace", variable, full)
 		}
 		return &Source{Path: strings.TrimPrefix(full, msdLocalFSPrefix)}, name, nil
 
@@ -219,7 +219,7 @@ func (imp *msdImport) source(variable, entry string, needsVersion bool) (*Source
 			if source.Version != "" {
 				imp.warnf("%s: the version of %s is taken from its folder (%s)", variable, relative, source.Version)
 			} else {
-				imp.warnf("%s: %s has no version in its path: set http.version, otherwise an existing binary is only replaced with --force", variable, relative)
+				imp.warnf("%s: %s has no version in its path: set http.version, otherwise an existing binary is only replaced with --replace", variable, relative)
 			}
 		}
 		return &Source{HTTP: source}, name, nil

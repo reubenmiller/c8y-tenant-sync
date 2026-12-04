@@ -154,7 +154,7 @@ type Syncer struct {
 	Client      *api.Client
 	Resolver    *SourceResolver
 	DryRun      bool
-	Force       bool
+	Replace     bool
 	Concurrency int
 	// Secrets holds the generated values (${generate:NAME}), if any
 	Secrets *SecretStore
@@ -171,6 +171,15 @@ type Syncer struct {
 
 	// Targets overrides the manifest targets section (set from CLI flags)
 	Targets *TargetsSpec
+
+	// Confirm asks the user to confirm the run once its targets are known,
+	// before anything is changed (nil: no confirmation). The targets are
+	// empty when only the tenants section runs; childTenants is the number
+	// of child tenants the tenants section creates or updates first.
+	Confirm func(ctx context.Context, targets []Target, childTenants int) error
+	// confirmedTargets are the targets resolved for the confirmation, used
+	// by the first attempt instead of resolving them again (nil otherwise)
+	confirmedTargets []Target
 
 	// Verbose prints the lines of targets applied at the same time as they
 	// happen, prefixed with the tenant, instead of grouping them by target
@@ -452,6 +461,8 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 		// No API calls in dry-run mode: describe the selection instead of
 		// resolving it
 		targets = dryRunTargets(spec)
+	} else if s.confirmedTargets != nil {
+		targets, s.confirmedTargets = s.confirmedTargets, nil
 	} else {
 		targets, err = s.resolveTargets(ctx, spec)
 		if err != nil {

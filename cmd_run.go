@@ -21,10 +21,13 @@ import (
 
 // runOptions holds the flags of the run command
 type runOptions struct {
-	manifests   []string
-	only        []string
-	dryRun      bool
+	manifests []string
+	only      []string
+	dryRun    bool
+	replace   bool
+	// force skips the confirmation, confirm always asks for it
 	force       bool
+	confirm     bool
 	concurrency int
 	// workers is nil unless --workers was given (C8Y_SETTINGS_DEFAULTS_WORKERS
 	// or the manifest's targets.workers applies otherwise)
@@ -85,7 +88,8 @@ current directory.`,
 			example{"run https://example.com/tenant.yaml --dry", "Preview a manifest fetched from a URL"},
 			example{"run - --dry < tenant.yaml", "Preview a manifest read from stdin"},
 			example{"run tenant.yaml --only firmware,deviceProfiles", "Apply only the firmware and device profile sections"},
-			example{"run tenant.yaml --force", "Replace existing version binaries and configuration files"},
+			example{"run tenant.yaml --replace", "Replace existing version binaries and configuration files"},
+			example{"run tenant.yaml --all-children --force", "Apply to all child tenants without asking for confirmation"},
 			example{"run tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
 			example{"run tenant.yaml --all-children --workers 4", "Apply the manifest to all child tenants, four tenants at a time"},
 			example{"run tenant.yaml --all-children --workers 4 --noProgress", "Apply to all child tenants four at a time, with plain output instead of the live progress view"},
@@ -122,7 +126,9 @@ current directory.`,
 	flags.StringArrayVar(&opts.manifests, "manifest", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to apply (default: all). Sections: "+strings.Join(SectionOrder, ", "))
 	flags.BoolVar(&opts.dryRun, "dry", false, "Preview the changes without applying them")
-	flags.BoolVar(&opts.force, "force", false, "Replace existing version binaries and configuration files")
+	flags.BoolVar(&opts.replace, "replace", false, "Replace existing version binaries, configuration files and application binaries, also when the version is unchanged")
+	flags.BoolVarP(&opts.force, "force", "f", false, "Do not prompt for confirmation (also "+EnvForce+"=true). Ignored when using --confirm")
+	flags.BoolVar(&opts.confirm, "confirm", false, "Prompt for confirmation, also when the run changes only the current tenant (also "+EnvConfirm+"=true)")
 	flags.IntVar(&opts.concurrency, "concurrency", 5, "Number of concurrent software version uploads per target tenant (1-20). With --workers, the worst case of concurrent uploads is the product of both")
 	opts.workers = flags.Int("workers", 1, fmt.Sprintf("Number of target tenants applied at the same time (1-%d; overrides C8Y_SETTINGS_DEFAULTS_WORKERS and targets.workers). Hooks of different targets may run at the same time, and the worst case of concurrent software uploads is this value times --concurrency", MaxWorkers))
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
@@ -159,6 +165,31 @@ current directory.`,
 func runSync(opts *runOptions, args []string) (err error) {
 	runtime := RuntimeFromEnv()
 	dryRun := opts.dryRun || runtime.DryRun
+
+	stderrTTY := term.IsTerminal(int(os.Stderr.Fd()))
+	if runtime.ForceStderrTTY != nil {
+		stderrTTY = *runtime.ForceStderrTTY
+	}
+	confirm, err := detectConfirmMode(confirmInput{
+		Force:     opts.force || runtime.Force,
+		Confirm:   opts.confirm || runtime.Confirm,
+		DryRun:    dryRun,
+		StdinTTY:  term.IsTerminal(int(os.Stdin.Fd())),
+		StderrTTY: stderrTTY,
+		CI:        runtime.CI != "" || runtime.CIMode,
+	})
+	if err != nil {
+		return err
+	}
+	// The prompt goes to the terminal itself: the masked output passes on
+	// complete lines only
+	prompt := &prompter{
+		in:      os.Stdin,
+		out:     os.Stderr,
+		mode:    confirm,
+		color:   stderrTTY && os.Getenv("NO_COLOR") == "",
+		verbose: opts.verbose || opts.debug,
+	}
 
 	// Mask secrets (generated values, passwords, tokens) in all output,
 	// including the HTTP debug output. It is set up before logging, which
@@ -356,7 +387,7 @@ func runSync(opts *runOptions, args []string) (err error) {
 		DryRunReader: dryRunReader,
 		Resolver:     NewSourceResolver(manifestBaseDir(manifestPath), workDir, dryRun).withSources(manifest.Sources).withRequests(requests),
 		DryRun:       dryRun,
-		Force:        opts.force,
+		Replace:      opts.replace,
 		Concurrency:  opts.concurrency,
 		Verbose:      opts.verbose || opts.debug,
 		WaitMode:     waitMode,
@@ -370,6 +401,21 @@ func runSync(opts *runOptions, args []string) (err error) {
 	}
 	if live != nil {
 		syncer.live = live.view
+	}
+	if confirm != confirmNever {
+		names := make([]string, len(manifestPaths))
+		for i, path := range manifestPaths {
+			names[i] = manifestDisplayName(path)
+		}
+		syncer.Confirm = func(ctx context.Context, targets []Target, childTenants int) error {
+			return prompt.Confirm(ctx, confirmRequest{
+				Manifest:     strings.Join(names, " + "),
+				Host:         secrets.Host,
+				Targets:      targets,
+				ChildTenants: childTenants,
+				Sections:     onlySections,
+			})
+		}
 	}
 
 	startTime := time.Now()

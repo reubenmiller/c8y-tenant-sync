@@ -19,7 +19,7 @@ func isTenantBinaryURL(url string) bool {
 // the manifest says its binary comes from, so get-or-create must not leave it
 // as is. This catches a switch between linking and uploading (e.g. changing
 // github.linkOnly) and a changed link url. An already uploaded binary is not
-// compared by content: replacing it still requires --force.
+// compared by content: replacing it still requires --replace.
 //
 //   - desiredURL set (link): changed when the existing url differs
 //   - uploading a file: changed when the existing url is not a Cumulocity binary

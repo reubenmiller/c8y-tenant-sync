@@ -1,17 +1,35 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/ui/plugins"
 	"github.com/spf13/cobra"
 )
 
+// Output formats of validate
+const (
+	OutputText = "text"
+	OutputJSON = "json"
+)
+
+// validateOutputs lists the values of validate --output
+var validateOutputs = []string{OutputText, OutputJSON}
+
+// validateFormatVersion is the shape version of the validate -o json output
+const validateFormatVersion = 1
+
 func newValidateCmd() *cobra.Command {
 	var manifestFlags []string
 	var checkSources, verbose, allowRemoteCommands bool
+	var output string
 	cmd := &cobra.Command{
 		Use:   "validate [manifest.yaml...]",
 		Short: "Validate a manifest file",
@@ -27,21 +45,36 @@ A manifest can also be an http(s) URL. Hooks and commands of remote manifests
 are errors unless --allow-remote-commands is set.
 
 Use - to read a manifest from stdin. Its relative paths are based on the
-current directory.`,
+current directory.
+
+With -o json, one JSON document is written to stdout, also when the manifest is
+invalid: valid, the manifests and included files, the item count of every section
+which is set, and the errors and warnings with their code, file, line, path in the
+manifest, section, message and a hint. The exit code is 0 when the manifest is valid
+and 1 otherwise.`,
 		Example: formatExamples(
 			example{"validate tenant.yaml", "Validate the manifest schema (unknown fields are errors)"},
 			example{"validate base.yaml prod.yaml", "Validate the merge of two manifests (prod.yaml wins)"},
 			example{"validate https://example.com/tenant.yaml", "Validate a manifest fetched from a URL"},
 			example{"validate - < tenant.yaml", "Validate a manifest read from stdin"},
 			example{"validate tenant.yaml --check-sources", "Also check that every local path exists and every GitHub release has matching assets"},
+			example{"validate tenant.yaml -o json", "Print the result as JSON, with the path and a hint for every error"},
+			example{"validate tenant.yaml --check-sources -o json", "Also resolve every source and print the result as JSON"},
 		),
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: completeManifestFileList,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			format := strings.ToLower(strings.TrimSpace(output))
+			if !slices.Contains(validateOutputs, format) {
+				return fmt.Errorf("invalid --output %q: use %s", output, strings.Join(validateOutputs, " or "))
+			}
 			configureLogging(verbose, false)
 			manifestPaths, err := manifestPathsFromArgs(manifestFlags, args)
 			if err != nil {
 				return err
+			}
+			if format == OutputJSON {
+				return runValidateJSON(manifestPaths, checkSources, allowRemoteCommands)
 			}
 			return runValidate(manifestPaths, checkSources, allowRemoteCommands)
 		},
@@ -50,88 +83,207 @@ current directory.`,
 	cmd.Flags().BoolVar(&checkSources, "check-sources", false, "Also resolve every source (local paths must exist, GitHub releases must have matching assets)")
 	cmd.Flags().BoolVar(&allowRemoteCommands, "allow-remote-commands", false, "Allow hooks and commands in manifests fetched from a URL")
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "Enable detailed logging")
+	cmd.Flags().StringVarP(&output, "output", "o", OutputText, "Output format: text or json (json writes one JSON document to stdout, also when the manifest is invalid)")
 	_ = cmd.RegisterFlagCompletionFunc("manifest", completeManifestFileList)
+	_ = cmd.RegisterFlagCompletionFunc("output", cobra.FixedCompletions(validateOutputs, cobra.ShellCompDirectiveNoFileComp))
 	return cmd
 }
 
-func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool) error {
+// sectionCount is the item count of a section in the validate output
+type sectionCount struct {
+	Section string
+	Count   int
+}
+
+// sourceCheck is the result of resolving one source (--check-sources)
+type sourceCheck struct {
+	Path    string `json:"path"`
+	OK      bool   `json:"ok"`
+	Files   int    `json:"files,omitempty"`
+	Detail  string `json:"detail,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Skipped string `json:"skipped,omitempty"`
+}
+
+// validateResult is what validate found, rendered as text or JSON
+type validateResult struct {
+	FormatVersion int                 `json:"formatVersion"`
+	Valid         bool                `json:"valid"`
+	Manifests     []string            `json:"manifests"`
+	Includes      []string            `json:"includes"`
+	Sections      map[string]int      `json:"sections,omitempty"`
+	Errors        []ValidationProblem `json:"errors"`
+	Warnings      []ValidationProblem `json:"warnings"`
+	Sources       []sourceCheck       `json:"sources,omitempty"`
+
+	// counts are the item counts of every section, for the text output
+	counts []sectionCount
+	// warnings are the warning texts, for the text output
+	warnings []string
+	// checkedSources is set when the sources were resolved
+	checkedSources bool
+	// loadErr is the error of loading the manifests
+	loadErr error
+}
+
+// sourceFailures returns the number of sources which failed to resolve
+func (r *validateResult) sourceFailures() int {
+	failures := 0
+	for _, check := range r.Sources {
+		if !check.OK && check.Skipped == "" {
+			failures++
+		}
+	}
+	return failures
+}
+
+// collectValidation loads the manifests and checks them (and their sources
+// with checkSources). An error which keeps the validation from finishing
+// (other than an invalid manifest) is returned.
+func collectValidation(manifestPaths []string, checkSources, allowRemoteCommands bool) (*validateResult, error) {
+	result := &validateResult{
+		FormatVersion: validateFormatVersion,
+		Manifests:     make([]string, 0, len(manifestPaths)),
+		Includes:      []string{},
+		Errors:        []ValidationProblem{},
+		Warnings:      []ValidationProblem{},
+	}
+	for _, path := range manifestPaths {
+		result.Manifests = append(result.Manifests, manifestDisplayName(path))
+	}
+
 	manifest, err := LoadManifestsWith(manifestPaths, LoadOptions{AllowRemoteCommands: allowRemoteCommands})
 	if err != nil {
-		return err
+		result.loadErr = err
+		result.Errors = append(result.Errors, structureErrors(err, manifestPaths)...)
+		var manifestErr *ManifestError
+		if errors.As(err, &manifestErr) && manifestErr.merged && manifestErr.includes != nil {
+			result.Includes = manifestErr.includes
+		}
+		return result, nil
 	}
 	defer manifest.Cleanup()
-	// Relative source paths are based on the first manifest
-	manifestPath := manifestPaths[0]
+	if manifest.IncludedFiles != nil {
+		result.Includes = manifest.IncludedFiles
+	}
+	// Problems of the merged manifest name the file only when there is one
+	mergedFile := ""
+	if len(manifestPaths) == 1 && len(manifest.IncludedFiles) == 0 {
+		mergedFile = rootDisplayName(manifestPaths[0])
+	}
 
-	names := make([]string, 0, len(manifestPaths))
-	for _, path := range manifestPaths {
-		names = append(names, manifestDisplayName(path))
-	}
-	if len(names) == 1 {
-		fmt.Printf("✓ %s is valid\n", names[0])
+	result.counts = manifestSectionCounts(manifest)
+	result.Sections = manifestSetSections(manifest)
+
+	if checkSources {
+		result.checkedSources = true
+		contextPaths, err := checkManifestSources(manifest, manifestPaths[0], result)
+		if err != nil {
+			return nil, err
+		}
+		result.warnings = append(manifest.ExtensionReferenceWarnings(contextPaths), manifest.UserWarnings()...)
 	} else {
-		fmt.Printf("✓ %s are valid\n", strings.Join(names, ", "))
+		result.warnings = append(manifest.ExtensionReferenceWarnings(nil), manifest.UserWarnings()...)
 	}
-	for _, file := range manifest.IncludedFiles {
-		fmt.Printf("  includes %s\n", file)
+	result.Warnings = append(result.Warnings, structureWarnings(result.warnings, mergedFile)...)
+	for _, check := range result.Sources {
+		if !check.OK && check.Skipped == "" {
+			result.Errors = append(result.Errors, newProblem(problemSource, "", 0, check.Path, check.Error))
+		}
 	}
-	fmt.Println()
-	printSectionCount(SectionTenantOptions, len(manifest.TenantOptions))
-	printSectionCount(SectionAlarmMapping, manifest.AlarmMapping.Len())
-	printSectionCount(SectionFeatures, len(manifest.Features))
-	printSectionCount(SectionRetentionRules, len(manifest.RetentionRules))
+	result.Valid = len(result.Errors) == 0
+	return result, nil
+}
+
+// manifestSectionCounts returns the item counts of the sections shown by
+// validate, in their order
+func manifestSectionCounts(manifest *Manifest) []sectionCount {
 	caCount := 0
 	if manifest.CertificateAuthority != nil {
 		caCount = 1
 	}
-	printSectionCount(SectionCertificateAuthority, caCount)
-	printSectionCount(SectionTrustedCertificates, len(manifest.TrustedCertificates))
-	printSectionCount(SectionCertificateRevocations, len(manifest.CertificateRevocationLists))
-	printSectionCount(SectionMicroservices, len(manifest.Microservices))
-	printSectionCount(SectionExtensions, len(manifest.Extensions))
-	printSectionCount(SectionApplications, len(manifest.Applications))
-	printSectionCount(SectionDeviceGroups, len(manifest.DeviceGroups))
-	printSectionCount(SectionSmartGroups, len(manifest.SmartGroups))
-	printSectionCount(SectionGlobalRoles, len(manifest.GlobalRoles))
-	printSectionCount(SectionInventoryRoles, len(manifest.InventoryRoles))
-	printSectionCount(SectionUsers, len(manifest.Users))
-	printSectionCount(SectionGlobalRoleAssignments, len(manifest.GlobalRoleAssignments))
 	loginCount := 0
 	if manifest.LoginOptions != nil {
 		loginCount = 1
 	}
-	printSectionCount(SectionLoginOptions, loginCount)
-	printSectionCount(SectionSoftware, len(manifest.Software))
-	printSectionCount(SectionFirmware, len(manifest.Firmware))
-	printSectionCount(SectionConfiguration, len(manifest.Configuration))
-	printSectionCount(SectionSmartRest, len(manifest.SmartRestTemplates))
 	dtmCount := 0
 	if manifest.DigitalTwin != nil {
 		dtmCount = len(manifest.DigitalTwin.PropertyDefinitions) + len(manifest.DigitalTwin.AssetDefinitions)
 	}
-	printSectionCount(SectionDigitalTwin, dtmCount)
-	printSectionCount(SectionSmartFunctions, len(manifest.SmartFunctions))
-	printSectionCount(SectionDeviceProfiles, len(manifest.DeviceProfiles))
-	printSectionCount(SectionDeploymentManager, manifest.DeploymentManager.count())
-
-	if !checkSources {
-		printWarnings(append(manifest.ExtensionReferenceWarnings(nil), manifest.UserWarnings()...))
-		return nil
+	return []sectionCount{
+		{SectionTenantOptions, len(manifest.TenantOptions)},
+		{SectionAlarmMapping, manifest.AlarmMapping.Len()},
+		{SectionFeatures, len(manifest.Features)},
+		{SectionRetentionRules, len(manifest.RetentionRules)},
+		{SectionCertificateAuthority, caCount},
+		{SectionTrustedCertificates, len(manifest.TrustedCertificates)},
+		{SectionCertificateRevocations, len(manifest.CertificateRevocationLists)},
+		{SectionMicroservices, len(manifest.Microservices)},
+		{SectionExtensions, len(manifest.Extensions)},
+		{SectionApplications, len(manifest.Applications)},
+		{SectionDeviceGroups, len(manifest.DeviceGroups)},
+		{SectionSmartGroups, len(manifest.SmartGroups)},
+		{SectionGlobalRoles, len(manifest.GlobalRoles)},
+		{SectionInventoryRoles, len(manifest.InventoryRoles)},
+		{SectionUsers, len(manifest.Users)},
+		{SectionGlobalRoleAssignments, len(manifest.GlobalRoleAssignments)},
+		{SectionLoginOptions, loginCount},
+		{SectionSoftware, len(manifest.Software)},
+		{SectionFirmware, len(manifest.Firmware)},
+		{SectionConfiguration, len(manifest.Configuration)},
+		{SectionSmartRest, len(manifest.SmartRestTemplates)},
+		{SectionDigitalTwin, dtmCount},
+		{SectionSmartFunctions, len(manifest.SmartFunctions)},
+		{SectionDeviceProfiles, len(manifest.DeviceProfiles)},
+		{SectionDeploymentManager, manifest.DeploymentManager.count()},
 	}
+}
 
-	fmt.Println("\nChecking sources...")
+// manifestSetSections returns the top-level keys which are set in the
+// manifest with their item count: the length of a list or map, the items of
+// a managed list, and 1 for an object
+func manifestSetSections(manifest *Manifest) map[string]int {
+	sections := map[string]int{}
+	value := reflect.ValueOf(manifest).Elem()
+	for i := 0; i < value.NumField(); i++ {
+		field := value.Type().Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		if !field.IsExported() || name == "" || name == "-" {
+			continue
+		}
+		fieldValue := value.Field(i)
+		switch {
+		case fieldValue.Kind() == reflect.Slice || fieldValue.Kind() == reflect.Map:
+			if fieldValue.Len() > 0 {
+				sections[name] = fieldValue.Len()
+			}
+		case fieldValue.IsZero():
+		default:
+			// A managed list counts its items (a mode without items is set
+			// too: mode exact removes everything); any other object is 1
+			if list, ok := fieldValue.Interface().(interface{ Len() int }); ok {
+				sections[name] = list.Len()
+			} else {
+				sections[name] = 1
+			}
+		}
+	}
+	return sections
+}
+
+// checkManifestSources resolves every source of the manifest into
+// result.Sources and returns the context paths of the extension archives
+func checkManifestSources(manifest *Manifest, manifestPath string, result *validateResult) (map[string]string, error) {
 	resolver := NewSourceResolver(manifestBaseDir(manifestPath), "", true).withSources(manifest.Sources)
 
-	failures := 0
 	check := func(section string, index int, source Source) {
 		label := fmt.Sprintf("%s[%d]", section, index)
 		files, err := resolver.Resolve(source)
 		if err != nil {
-			failures++
-			fmt.Printf("  ✗ %s: %v\n", label, err)
+			result.Sources = append(result.Sources, sourceCheck{Path: label, Error: err.Error()})
 			return
 		}
-		fmt.Printf("  ✓ %s: %d file(s)\n", label, len(files))
+		result.Sources = append(result.Sources, sourceCheck{Path: label, OK: true, Files: len(files)})
 	}
 
 	for i, spec := range manifest.Software {
@@ -181,7 +333,7 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 	if len(manifest.Extensions) > 0 {
 		workDir, err := os.MkdirTemp("", "tenant-sync-validate-")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer os.RemoveAll(workDir)
 		downloader := NewSourceResolver(manifestBaseDir(manifestPath), workDir, false).withSources(manifest.Sources)
@@ -193,18 +345,26 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 				contextPaths[info.ContextPath] = info.Name
 			}
 			if err != nil {
-				failures++
-				fmt.Printf("  ✗ %s: %v\n", label, err)
+				result.Sources = append(result.Sources, sourceCheck{Path: label, Error: err.Error()})
 				continue
 			}
-			fmt.Printf("  ✓ %s: %s %s (context path %s)\n", label, info.Name, info.Version, info.ContextPath)
+			result.Sources = append(result.Sources, sourceCheck{
+				Path:   label,
+				OK:     true,
+				Files:  1,
+				Detail: fmt.Sprintf("%s %s (context path %s)", info.Name, info.Version, info.ContextPath),
+			})
 		}
 	}
 	for i, spec := range manifest.Applications {
 		switch {
 		case spec.Source != nil && spec.Source.Parent != nil:
 			// Read from the tenant during the sync
-			fmt.Printf("  - %s[%d]: cloned from the parent tenant during the sync (not checked)\n", SectionApplications, i)
+			result.Sources = append(result.Sources, sourceCheck{
+				Path:    fmt.Sprintf("%s[%d]", SectionApplications, i),
+				OK:      true,
+				Skipped: "cloned from the parent tenant during the sync (not checked)",
+			})
 		case spec.Source != nil:
 			check(SectionApplications, i, *spec.Source)
 		}
@@ -215,13 +375,97 @@ func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool)
 	for i, spec := range manifest.CertificateRevocationLists {
 		check(SectionCertificateRevocations, i, spec.resolvedSource())
 	}
+	return contextPaths, nil
+}
 
-	printWarnings(append(manifest.ExtensionReferenceWarnings(contextPaths), manifest.UserWarnings()...))
+// runValidate validates the manifests and prints the result as text
+func runValidate(manifestPaths []string, checkSources, allowRemoteCommands bool) error {
+	result, err := collectValidation(manifestPaths, checkSources, allowRemoteCommands)
+	if err != nil {
+		return err
+	}
+	return printValidateText(result)
+}
 
-	if failures > 0 {
+// printValidateText prints the result as text and returns the error of an
+// invalid manifest or of failed sources
+func printValidateText(result *validateResult) error {
+	if result.loadErr != nil {
+		return result.loadErr
+	}
+	if len(result.Manifests) == 1 {
+		fmt.Printf("✓ %s is valid\n", result.Manifests[0])
+	} else {
+		fmt.Printf("✓ %s are valid\n", strings.Join(result.Manifests, ", "))
+	}
+	for _, file := range result.Includes {
+		fmt.Printf("  includes %s\n", file)
+	}
+	fmt.Println()
+	for _, count := range result.counts {
+		printSectionCount(count.Section, count.Count)
+	}
+
+	if !result.checkedSources {
+		printWarnings(result.warnings)
+		return nil
+	}
+
+	fmt.Println("\nChecking sources...")
+	for _, check := range result.Sources {
+		switch {
+		case check.Skipped != "":
+			fmt.Printf("  - %s: %s\n", check.Path, check.Skipped)
+		case !check.OK:
+			fmt.Printf("  ✗ %s: %s\n", check.Path, check.Error)
+		case check.Detail != "":
+			fmt.Printf("  ✓ %s: %s\n", check.Path, check.Detail)
+		default:
+			fmt.Printf("  ✓ %s: %d file(s)\n", check.Path, check.Files)
+		}
+	}
+
+	printWarnings(result.warnings)
+
+	if failures := result.sourceFailures(); failures > 0 {
 		return fmt.Errorf("%d source(s) failed to resolve", failures)
 	}
 	fmt.Println("\n✓ All sources resolved")
+	return nil
+}
+
+// runValidateJSON validates the manifests and prints the result as one JSON
+// document. An invalid manifest returns errExitFailures (the errors are in
+// the document).
+func runValidateJSON(manifestPaths []string, checkSources, allowRemoteCommands bool) error {
+	result, err := collectValidation(manifestPaths, checkSources, allowRemoteCommands)
+	if err != nil {
+		result = &validateResult{
+			FormatVersion: validateFormatVersion,
+			Manifests:     []string{},
+			Includes:      []string{},
+			Errors:        []ValidationProblem{newProblem(problemLoad, "", 0, "", err.Error())},
+			Warnings:      []ValidationProblem{},
+		}
+		for _, path := range manifestPaths {
+			result.Manifests = append(result.Manifests, manifestDisplayName(path))
+		}
+	}
+	return printValidateJSON(os.Stdout, result)
+}
+
+// printValidateJSON writes the result as indented JSON
+func printValidateJSON(w io.Writer, result *validateResult) error {
+	out, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(append(out, '\n')); err != nil {
+		return err
+	}
+	if !result.Valid {
+		return errExitFailures
+	}
 	return nil
 }
 

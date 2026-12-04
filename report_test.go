@@ -339,6 +339,7 @@ func TestRunFailOnChange(t *testing.T) {
 	runErr, _ := runForReport(t, manifest, "--fail-on-change", "--report", jsonPath)
 	require.ErrorIs(t, runErr, errChangesDetected)
 	assert.ErrorContains(t, runErr, "changes detected: 2 item(s) created, updated or planned")
+	assert.Equal(t, exitChanges, exitCode(runErr), "changes exit 2")
 	assert.Equal(t, 2, readReport(t, jsonPath).Summary.Changes, "the report is written too")
 
 	// No changes: success
@@ -356,6 +357,32 @@ func TestRunFailOnChange(t *testing.T) {
 		applyErr = runRoot(t, "run", manifest, "--only", SectionTenantOptions, "--fail-on-change")
 	})
 	assert.NoError(t, applyErr)
+	assert.Equal(t, exitOK, exitCode(applyErr))
+
+	// A failed item and a change: errors win (exit 1)
+	f = newFakeC8y(t)
+	f.JSON("POST /tenant/options", http.StatusUnprocessableEntity, map[string]any{"error": "x/y", "message": "rejected"})
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t123"})
+	setupRunAgainst(t, f)
+	twoOptions := filepath.Join(dir, "two.yaml")
+	require.NoError(t, os.WriteFile(twoOptions, []byte(`tenantOptions:
+  - category: configuration
+    key: my.setting
+    value: "on"
+retentionRules:
+  - dataType: MEASUREMENT
+    maximumAge: 365
+`), 0o644))
+	f.JSON("GET /retention/retentions", http.StatusOK, map[string]any{"retentionRules": []any{}})
+	f.JSON("POST /retention/retentions", http.StatusCreated, map[string]any{"id": "1", "dataType": "MEASUREMENT", "maximumAge": 365})
+	captureStdio(t, func() {
+		applyErr = runRoot(t, "run", twoOptions, "--fail-on-change", "--report", jsonPath)
+	})
+	require.ErrorIs(t, applyErr, errExitFailures)
+	mixed := readReport(t, jsonPath)
+	assert.Positive(t, mixed.Summary.Changes, "an item changed")
+	assert.Equal(t, 1, mixed.Summary.Counts[ActionFailed], "an item failed")
+	assert.Equal(t, exitError, exitCode(applyErr), "a failed item exits 1 also when items changed")
 }
 
 // inGitHubActions simulates a GitHub Actions runner with an existing step
@@ -502,4 +529,286 @@ func TestReportFailureCategories(t *testing.T) {
 	assert.Equal(t, SectionMicroservices, subscription.Section)
 	assert.Equal(t, "subscribe", subscription.Detail, "subscription failures")
 	assert.NotEmpty(t, subscription.Error)
+}
+
+// noSession clears the session variables, so a dry run never reads a
+// tenant
+func noSession(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"C8Y_HOST", "C8Y_BASEURL", "C8Y_URL", "C8Y_TOKEN", "C8Y_SESSION", "C8Y_USER", "C8Y_USERNAME", "C8Y_PASSWORD", "C8Y_TENANT"} {
+		t.Setenv(key, "")
+	}
+}
+
+// decodeSingleReport parses stdout as exactly one JSON report
+func decodeSingleReport(t *testing.T, stdout string) RunReport {
+	t.Helper()
+	var report RunReport
+	decoder := json.NewDecoder(strings.NewReader(stdout))
+	require.NoError(t, decoder.Decode(&report), "stdout: %s", stdout)
+	assert.False(t, decoder.More(), "stdout holds only the report: %s", stdout)
+	return report
+}
+
+func TestParseReportOutputsStdout(t *testing.T) {
+	outputs, err := parseReportOutputs([]string{"-", "run.md"}, "")
+	require.NoError(t, err)
+	assert.Equal(t, []reportOutput{
+		{Path: ReportStdout, Format: ReportFormatJSON, Stdout: true},
+		{Path: "run.md", Format: ReportFormatMarkdown},
+	}, outputs)
+
+	outputs, err = parseReportOutputs([]string{"-"}, "markdown")
+	require.NoError(t, err)
+	assert.Equal(t, ReportFormatMarkdown, outputs[0].Format)
+
+	_, err = parseReportOutputs([]string{"-", " - "}, "")
+	assert.EqualError(t, err, "--report - can only be given once")
+}
+
+func TestRunReportStdout(t *testing.T) {
+	noSession(t)
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(reportManifest), 0o644))
+	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
+
+	runErr, stdout, stderr := runCaptured(t, "run", manifest, "--report", "-")
+	require.NoError(t, runErr, stderr)
+	report := decodeSingleReport(t, stdout)
+	assert.Equal(t, ReportFormatVersion, report.FormatVersion)
+	assert.Equal(t, 1, report.FormatVersion)
+	assert.True(t, report.DryRun)
+	assert.Equal(t, ReportStatusSuccess, report.Summary.Status)
+	assert.Equal(t, 2, report.Summary.Changes)
+	assert.Contains(t, stderr, "Tenant Sync for Cumulocity", "the banner goes to stderr")
+	assert.Contains(t, stderr, "Dry run complete", "the summary goes to stderr")
+	assert.Contains(t, string(must(json.Marshal(report))), `"formatVersion":1`)
+
+	// Markdown
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--report", "-", "--report-format", "markdown")
+	require.NoError(t, runErr)
+	assert.True(t, strings.HasPrefix(stdout, "## Tenant sync report: success"), stdout)
+
+	// Together with a file: the same report
+	jsonPath := filepath.Join(dir, "run.json")
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--report", "-", "--report", jsonPath)
+	require.NoError(t, runErr)
+	assert.Equal(t, readText(t, jsonPath), stdout)
+
+	// Only one -
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--report", "-", "--report", "-")
+	assert.EqualError(t, runErr, "--report - can only be given once")
+	report = decodeSingleReport(t, stdout)
+	assert.Equal(t, ReportStatusFailed, report.Summary.Status, "the flag error is reported on stdout too")
+}
+
+// must returns the value and fails on an error
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func TestRunReportStdoutEarlyFailure(t *testing.T) {
+	noSession(t)
+	t.Setenv(EnvGitHubStepSummary, "")
+	dir := t.TempDir()
+
+	// An invalid manifest
+	invalid := filepath.Join(dir, "invalid.yaml")
+	require.NoError(t, os.WriteFile(invalid, []byte("retentionRules:\n  - dataType: ALARM\n    maximumAge: 0\n"), 0o644))
+	runErr, stdout, _ := runCaptured(t, "run", invalid, "--dry", "--report", "-")
+	require.Error(t, runErr)
+	assert.Equal(t, exitError, exitCode(runErr))
+	report := decodeSingleReport(t, stdout)
+	assert.Equal(t, 1, report.FormatVersion)
+	assert.Equal(t, ReportStatusFailed, report.Summary.Status)
+	assert.Contains(t, report.Error, "maximumAge must be at least 1 (days)")
+	assert.Equal(t, "invalid.yaml", filepath.Base(report.Manifest))
+	assert.True(t, report.DryRun)
+	assert.NotNil(t, report.Results)
+	assert.Empty(t, report.Results)
+	assert.Contains(t, stdout, `"results": []`)
+
+	// A missing session
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(reportManifest), 0o644))
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--force", "--report", "-")
+	require.ErrorContains(t, runErr, "no active session")
+	report = decodeSingleReport(t, stdout)
+	assert.Equal(t, ReportStatusFailed, report.Summary.Status)
+	assert.Contains(t, report.Error, "no active session")
+	assert.False(t, report.DryRun)
+
+	// A file report in the same case is not written (unchanged)
+	jsonPath := filepath.Join(dir, "run.json")
+	runErr, stdout, _ = runCaptured(t, "run", invalid, "--dry", "--report", jsonPath)
+	require.Error(t, runErr)
+	assert.NoFileExists(t, jsonPath)
+	assert.NotContains(t, stdout, "formatVersion")
+}
+
+func TestRunReportStdoutRestoresStdout(t *testing.T) {
+	f := fakeUsers(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t123"})
+	setupRunAgainst(t, f)
+	t.Setenv(EnvGitHubStepSummary, "")
+
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(generatedUserManifest), 0o644))
+
+	var runErr error
+	var before, after *os.File
+	stdout, stderr := captureStdio(t, func() {
+		before = os.Stdout
+		runErr = runRoot(t, "run", manifest, "--force", "--report", "-")
+		after = os.Stdout
+	})
+	require.NoError(t, runErr, stderr)
+	assert.Same(t, before, after, "os.Stdout is restored")
+
+	report := decodeSingleReport(t, stdout)
+	assert.Equal(t, ReportStatusSuccess, report.Summary.Status)
+	assert.Contains(t, stderr, "Generated 1 value(s)", "the secrets notice goes to stderr")
+	value := readSecretsFile(t, filepath.Join(dir, "tenant.secrets.yaml"))["svc-dashboard-password"].Value
+	require.NotEmpty(t, value)
+	assert.NotContains(t, stdout, value)
+	assert.NotContains(t, stderr, value)
+}
+
+func TestRunReportStdoutRedacts(t *testing.T) {
+	f := newFakeC8y(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t123"})
+	f.JSON("POST /tenant/options", http.StatusUnprocessableEntity, map[string]any{
+		"error":   "options/validationError",
+		"message": "value Env-Secret-Value-43 is not allowed",
+	})
+	setupRunAgainst(t, f)
+	t.Setenv(EnvGitHubStepSummary, "")
+	t.Setenv("TS_REPORT_SECRET", "Env-Secret-Value-43")
+
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(`tenantOptions:
+  - category: integration
+    key: api.secret
+    valueFrom:
+      env: TS_REPORT_SECRET
+`), 0o644))
+
+	runErr, stdout, stderr := runCaptured(t, "run", manifest, "--force", "--report", "-")
+	require.ErrorIs(t, runErr, errExitFailures)
+	report := decodeSingleReport(t, stdout)
+	require.Len(t, report.Results, 1)
+	assert.Contains(t, report.Results[0].Error, "***")
+	assert.NotContains(t, stdout, "Env-Secret-Value-43")
+	assert.NotContains(t, stderr, "Env-Secret-Value-43")
+
+	// The error of an early failure is masked too
+	runErr, stdout, _ = runCaptured(t, "run", manifest, "--force", "--only", "Env-Secret-Value-43", "--report", "-")
+	require.Error(t, runErr)
+	assert.NotContains(t, runErr.Error(), "Env-Secret-Value-43")
+	report = decodeSingleReport(t, stdout)
+	assert.Contains(t, report.Error, "unknown section")
+	assert.Contains(t, report.Error, "***")
+	assert.NotContains(t, stdout, "Env-Secret-Value-43")
+}
+
+func TestRunReportWriteFailsWithChanges(t *testing.T) {
+	noSession(t)
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(reportManifest), 0o644))
+	blocker := filepath.Join(dir, "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o644))
+
+	runErr, _ := runForReport(t, manifest, "--fail-on-change", "--report", filepath.Join(blocker, "run.json"))
+	require.ErrorContains(t, runErr, "failed to write report")
+	assert.NotErrorIs(t, runErr, errChangesDetected)
+	assert.Equal(t, exitError, exitCode(runErr), "a report which cannot be written exits 1, not 2")
+}
+
+func TestIsDeleteResult(t *testing.T) {
+	// Every planned detail which deletes or removes something, as recorded
+	// in the code today (grep -n 'ActionPlanned' sync_*.go alarm_mapping.go)
+	deletes := []string{
+		"delete if it exists",
+		"delete the mappings of alarm types which are not listed (mode exact)",
+		`delete (was severity MAJOR, description "old")`,
+		"delete if it exists, after the users section",
+		"delete after the users section",
+		"delete if it exists and is empty, after the users section",
+		"delete after the users section (fails if not empty)",
+		"delete and create again: key changed",
+		"delete: not listed, mode exact",
+		"delete",
+		"remove",
+		"remove the installed extensions which are not listed (mode exact)",
+		"mode exact: delete every deployment",
+		"delete (with all its versions)",
+		"not listed, mode exact: delete (with all its versions)",
+		"delete (renamed to new-key)",
+		`delete definitions tagged "tenant-sync" which are not declared`,
+		"delete after the users section (fails if still assigned)",
+	}
+	for _, detail := range deletes {
+		assert.True(t, isDeleteResult(ActionPlanned, detail), detail)
+		assert.False(t, isDeleteResult(ActionFailed, detail), "a failed delete is not marked: %s", detail)
+	}
+	assert.True(t, isDeleteResult(ActionDeleted, `was severity MAJOR, description "old"`))
+	assert.True(t, isDeleteResult(ActionDeleted, ""))
+
+	for _, detail := range []string{
+		"create",
+		"update version",
+		"set severity MAJOR",
+		"ensure smart group",
+		"ensure user; inventory roles: Reader on Plant Paris; mode exact: inventory roles which are not listed are removed",
+		"updated; deleted 2 old binaries",
+		"5 version(s)",
+		"",
+	} {
+		assert.False(t, isDeleteResult(ActionPlanned, detail), detail)
+	}
+	assert.False(t, isDeleteResult(ActionUpdated, "delete"))
+	assert.False(t, isDeleteResult(ActionUnchanged, "absent"))
+}
+
+func TestRunReportDelete(t *testing.T) {
+	noSession(t)
+	dir := t.TempDir()
+	manifest := filepath.Join(dir, "tenant.yaml")
+	require.NoError(t, os.WriteFile(manifest, []byte(`alarmMapping:
+  mode: exact
+  items:
+    - type: gone
+      state: absent
+    - type: kept
+      severity: MINOR
+smartGroups:
+  - name: old
+    state: absent
+  - name: new
+    query: has(c8y_IsLinux)
+`), 0o644))
+	t.Setenv("C8Y_SETTINGS_DEFAULTS_DRY", "true")
+
+	runErr, stdout, stderr := runCaptured(t, "run", manifest, "--report", "-")
+	require.NoError(t, runErr, stderr)
+	report := decodeSingleReport(t, stdout)
+	deletes := map[string]bool{}
+	for _, result := range report.Results {
+		deletes[result.Section+"/"+result.Item] = result.Delete
+	}
+	assert.Equal(t, map[string]bool{
+		SectionAlarmMapping + "/gone":                    true,
+		SectionAlarmMapping + "/kept":                    false,
+		SectionAlarmMapping + "/" + AlarmMappingCategory: true,
+		SectionSmartGroups + "/old":                      true,
+		SectionSmartGroups + "/new":                      false,
+	}, deletes)
+	assert.NotContains(t, stdout, `"delete": false`, "omitted when false")
 }

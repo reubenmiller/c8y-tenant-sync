@@ -1,0 +1,15 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "c8y-tenant-sync",
+  "owner": {
+    "name": "Reuben Miller"
+  },
+  "description": "Agent skills for c8y tenant-sync, the declarative Cumulocity tenant sync extension of go-c8y-cli",
+  "plugins": [
+    {
+      "name": "c8y-tenant-sync",
+      "source": "./plugins/c8y-tenant-sync",
+      "description": "Configure and apply c8y tenant-sync manifests to keep Cumulocity tenants up to date with software, firmware, microservices, extensions and settings, with validation, dry runs and safety rules"
+    }
+  ]
+}

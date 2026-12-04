@@ -25,6 +25,37 @@ const commandPrefix = "c8y tenant-sync"
 // only a non-zero exit code is needed
 var errExitFailures = errors.New("one or more items failed")
 
+// Exit codes. Every error exits with exitError; exitChanges is only returned
+// by run --fail-on-change when the run finished without errors and changed
+// (or would change) at least one item
+const (
+	exitOK      = 0
+	exitError   = 1
+	exitChanges = 2
+)
+
+// exitCode returns the process exit code of the error a command returned
+func exitCode(err error) int {
+	switch {
+	case err == nil, errors.Is(err, errExamplesShown):
+		return exitOK
+	case errors.Is(err, errChangesDetected):
+		return exitChanges
+	default:
+		return exitError
+	}
+}
+
+// registeredCommands are added to the root command after the built-in
+// commands, in the order they were registered (from init functions)
+var registeredCommands []func() *cobra.Command
+
+// registerCommand adds a command to every root command created afterwards.
+// Call it from an init function.
+func registerCommand(newCmd func() *cobra.Command) {
+	registeredCommands = append(registeredCommands, newCmd)
+}
+
 // version is set at build time by GoReleaser
 var version = "dev"
 
@@ -71,20 +102,23 @@ The "run" command uses the active go-c8y-cli session.`,
 		newBundleCmd(),
 		newImportCmd(),
 	)
+	for _, newCmd := range registeredCommands {
+		root.AddCommand(newCmd())
+	}
 	addExamplesFlag(root)
 	return root
 }
 
 func main() {
-	if err := newRootCmd().Execute(); err != nil {
-		if errors.Is(err, errExamplesShown) {
-			return
-		}
-		if !errors.Is(err, errExitFailures) {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		}
-		os.Exit(1)
+	err := newRootCmd().Execute()
+	code := exitCode(err)
+	if code == exitOK {
+		return
 	}
+	if !errors.Is(err, errExitFailures) {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+	}
+	os.Exit(code)
 }
 
 // configureLogging sets the log level based on the verbose/debug flags

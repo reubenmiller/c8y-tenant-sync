@@ -3521,7 +3521,7 @@
         "$ref": "#/$defs/UserSpec"
       },
       "type": "array",
-      "description": "Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list"
+      "description": "Users to create/update (or delete with state absent) and give global roles and inventory roles (each a list, synced additively: roles not listed are kept; or {mode: exact, items: [...]} to remove the others)"
     },
     "globalRoleAssignments": {
       "items": {
@@ -3564,14 +3564,14 @@
     },
     "digitalTwin": {
       "$ref": "#/$defs/DigitalTwinSpec",
-      "description": "Digital Twin Manager (DTM) property and asset definitions to create/update (matched by identifier"
+      "description": "Digital Twin Manager (DTM) property and asset definitions to create/update (matched by identifier, and contexts for property definitions); only written when they differ"
     },
     "smartFunctions": {
       "items": {
         "$ref": "#/$defs/SmartFunctionSpec"
       },
       "type": "array",
-      "description": "Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code"
+      "description": "Data Preparation smart functions (rules) to deploy from rule package folders or exported .tar.gz archives; only deployed when the code, configuration or tests differ"
     },
     "deviceProfiles": {
       "items": {

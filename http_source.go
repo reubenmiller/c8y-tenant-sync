@@ -161,7 +161,7 @@ func (m *Manifest) validateSourceRefs() error {
 		}
 	})
 	if len(errs) > 0 {
-		return fmt.Errorf("invalid manifest:\n  - %s", strings.Join(errs, "\n  - "))
+		return &ManifestError{Problems: errs}
 	}
 	return nil
 }

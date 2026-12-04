@@ -319,24 +319,30 @@ func (l *manifestLoader) load(ref manifestRef, chain []string) (*Manifest, error
 		l.localFiles = append(l.localFiles, abs)
 	}
 
+	// source is the text the decoder parsed, kept in errors for the
+	// line-to-path lookup of validate -o json (never printed)
+	var source []byte
 	label := func(err error) error {
-		if isRoot && !l.labelRoot {
-			return err
+		fileErr := &manifestFileError{File: l.displayPath(abs), Source: source, Err: err}
+		if !isRoot || l.labelRoot {
+			fileErr.Prefix = fileErr.File + ": "
 		}
-		return fmt.Errorf("%s: %w", l.displayPath(abs), err)
+		return fileErr
 	}
 
 	raw, err := readManifestFile(abs)
 	if err != nil {
 		if isRoot {
-			return nil, err
+			return nil, &manifestFileError{File: l.displayPath(abs), Err: err}
 		}
-		return nil, fmt.Errorf("%s (included by %s): %w", l.displayPath(abs), l.displayPath(chain[len(chain)-1]), err)
+		including := l.displayPath(chain[len(chain)-1])
+		return nil, &manifestFileError{File: including, Err: fmt.Errorf("%s (included by %s): %w", l.displayPath(abs), including, err)}
 	}
 	expanded, err := expandManifest(string(raw), l.opts.Secrets)
 	if err != nil {
 		return nil, label(err)
 	}
+	source = []byte(expanded)
 
 	own := &Manifest{}
 	decoder := yaml.NewDecoder(strings.NewReader(expanded))

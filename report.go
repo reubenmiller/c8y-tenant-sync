@@ -3,8 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -23,6 +25,15 @@ var ReportFormats = []string{ReportFormatJSON, ReportFormatMarkdown}
 // GitHub Actions step summary (the file named by GITHUB_STEP_SUMMARY)
 const ReportGitHub = "github"
 
+// ReportStdout is the --report value which writes the report to stdout (JSON
+// unless --report-format markdown). The output for humans then goes to
+// stderr, so stdout holds only the report.
+const ReportStdout = "-"
+
+// ReportFormatVersion is the shape version of the JSON report. It is bumped
+// only for a breaking change.
+const ReportFormatVersion = 1
+
 // EnvGitHubStepSummary is set by GitHub Actions to the step summary file
 const EnvGitHubStepSummary = "GITHUB_STEP_SUMMARY"
 
@@ -34,6 +45,7 @@ const (
 
 // RunReport is the machine-readable record of a run
 type RunReport struct {
+	FormatVersion   int            `json:"formatVersion"`
 	ToolVersion     string         `json:"toolVersion"`
 	Manifest        string         `json:"manifest"`
 	Host            string         `json:"host,omitempty"`
@@ -86,6 +98,9 @@ type ReportResult struct {
 	// Attempts is the number of attempts the item took, when it failed in
 	// an attempt and --retry-failed applied it again
 	Attempts int `json:"attempts,omitempty"`
+	// Delete is set when the item deletes or removes something, or would
+	// in a dry run
+	Delete bool `json:"delete,omitempty"`
 }
 
 // reportOutput is a resolved --report destination
@@ -98,6 +113,9 @@ type reportOutput struct {
 	// Automatic marks the step summary added without --report: a failure to
 	// write it is only a warning
 	Automatic bool
+	// Stdout writes the report to Writer (--report -) instead of a file
+	Stdout bool
+	Writer io.Writer
 }
 
 // EnvGitHubActions is set to "true" by GitHub Actions
@@ -131,6 +149,28 @@ func isChange(action Action) bool {
 	return action == ActionCreated || action == ActionUpdated || action == ActionDeleted || action == ActionPlanned
 }
 
+// deleteDetailRegexp matches "delete" as a word
+var deleteDetailRegexp = regexp.MustCompile(`\bdelete\b`)
+
+// isDeleteResult reports whether a result deletes or removes something, or
+// would in a dry run: deleted results, and planned results whose detail
+// starts with delete, remove or "mode exact: delete", or contains the word
+// delete. The planned details are the contract (see TestIsDeleteResult).
+func isDeleteResult(action Action, detail string) bool {
+	switch action {
+	case ActionDeleted:
+		return true
+	case ActionPlanned:
+		detail = strings.ToLower(strings.TrimSpace(detail))
+		return strings.HasPrefix(detail, "delete") ||
+			strings.HasPrefix(detail, "remove") ||
+			strings.HasPrefix(detail, "mode exact: delete") ||
+			deleteDetailRegexp.MatchString(detail)
+	default:
+		return false
+	}
+}
+
 // countChanges returns the number of created, updated and planned results
 func countChanges(results []ChangeResult) int {
 	total := 0
@@ -155,10 +195,23 @@ func parseReportOutputs(paths []string, format string) ([]reportOutput, error) {
 	}
 
 	var outputs []reportOutput
+	stdout := false
 	for _, path := range paths {
 		path = strings.TrimSpace(path)
 		if path == "" {
 			return nil, fmt.Errorf("--report needs a file name")
+		}
+		if path == ReportStdout {
+			if stdout {
+				return nil, fmt.Errorf("--report %s can only be given once", ReportStdout)
+			}
+			stdout = true
+			outputFormat := ReportFormatJSON
+			if format == ReportFormatMarkdown {
+				outputFormat = ReportFormatMarkdown
+			}
+			outputs = append(outputs, reportOutput{Path: ReportStdout, Format: outputFormat, Stdout: true})
+			continue
 		}
 		if path == ReportGitHub {
 			if format == ReportFormatJSON {
@@ -194,6 +247,7 @@ func BuildRunReport(results []ChangeResult, redactor *Redactor, manifest, host s
 	}
 
 	report := &RunReport{
+		FormatVersion:   ReportFormatVersion,
 		ToolVersion:     version,
 		Manifest:        redact(manifest),
 		Host:            redact(host),
@@ -216,6 +270,9 @@ func BuildRunReport(results []ChangeResult, redactor *Redactor, manifest, host s
 			Action:   result.Action,
 			Detail:   redact(result.Detail),
 			Attempts: result.Attempts,
+			// Computed from the final action and detail, so a result
+			// amended later (a failed wait) is not marked
+			Delete: isDeleteResult(result.Action, result.Detail),
 		}
 		if result.Err != nil {
 			entry.Error = redact(result.Err.Error())
@@ -423,6 +480,9 @@ func WriteReports(report *RunReport, outputs []reportOutput) error {
 }
 
 func writeReport(report *RunReport, output reportOutput) error {
+	if output.Stdout {
+		return writeReportTo(output.Writer, report, output.Format)
+	}
 	path := output.Path
 	if path == ReportGitHub {
 		path = os.Getenv(EnvGitHubStepSummary)
@@ -464,4 +524,35 @@ func writeReport(report *RunReport, output reportOutput) error {
 		return fmt.Errorf("failed to write report %s: %w", path, err)
 	}
 	return nil
+}
+
+// renderReport renders the report in a format
+func renderReport(report *RunReport, format string) ([]byte, error) {
+	if format == ReportFormatMarkdown {
+		return []byte(report.Markdown()), nil
+	}
+	return report.JSON()
+}
+
+// writeReportTo writes the report to w (stdout when w is nil)
+func writeReportTo(w io.Writer, report *RunReport, format string) error {
+	if w == nil {
+		w = os.Stdout
+	}
+	content, err := renderReport(report, format)
+	if err != nil {
+		return fmt.Errorf("failed to write report to stdout: %w", err)
+	}
+	if _, err := w.Write(content); err != nil {
+		return fmt.Errorf("failed to write report to stdout: %w", err)
+	}
+	return nil
+}
+
+// writeEarlyFailureReport writes the report of a run which stopped before
+// it synced anything (--report - only, so stdout is never empty): the
+// error, a failed summary and no results. The error passes through the
+// redactor.
+func writeEarlyFailureReport(w io.Writer, format string, redactor *Redactor, manifest string, start time.Time, dryRun bool, runErr error) error {
+	return writeReportTo(w, BuildRunReport(nil, redactor, manifest, "", start, 0, dryRun, runErr), format)
 }

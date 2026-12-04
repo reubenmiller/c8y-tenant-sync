@@ -1,8 +1,12 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,4 +74,61 @@ func TestInitTemplatesAreValid(t *testing.T) {
 	full := writeManifest(t, manifestTemplate)
 	_, err = LoadManifest(full)
 	require.NoError(t, err, "full example manifest must validate")
+}
+
+func TestExitCode(t *testing.T) {
+	redactor := &Redactor{}
+	redactor.Add("Secret-Exit-9")
+	changes := fmt.Errorf("%w: 2 item(s) created, updated or planned (Secret-Exit-9)", errChangesDetected)
+	tests := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"nil", nil, exitOK},
+		{"examples shown", errExamplesShown, exitOK},
+		{"changes detected", changes, exitChanges},
+		{"redacted changes detected", newMaskedError(redactor.Redact(changes.Error()), changes), exitChanges},
+		{"failures", errExitFailures, exitError},
+		{"redacted failures", newMaskedError("x", fmt.Errorf("wrapped: %w", errExitFailures)), exitError},
+		{"other", errors.New("boom"), exitError},
+		{"report write wins", fmt.Errorf("failed to write report x: %w", os.ErrPermission), exitError},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.code, exitCode(tt.err), tt.name)
+	}
+
+	// Only errChangesDetected maps to 2
+	for _, sentinel := range []error{
+		errExitFailures, errNotConfirmed, ErrNothingToDo, errParentSourceNotResolvable, ErrRateLimited,
+		errSyncUserGlobalRole, errRuleUnknownRole, errNotFound, errSyncUserGlobalRolePermissions,
+		errUserMissing, errSyncUser, errSyncUserExact,
+	} {
+		assert.Equal(t, exitError, exitCode(sentinel), sentinel.Error())
+		assert.Equal(t, exitError, exitCode(fmt.Errorf("wrapped: %w", sentinel)), sentinel.Error())
+	}
+
+	// A masked error does not unwrap to the original (which holds the secret)
+	masked := newMaskedError("masked", fmt.Errorf("x: %w", os.ErrNotExist))
+	assert.NotErrorIs(t, masked, os.ErrNotExist)
+}
+
+func TestRegisteredCommandInRoot(t *testing.T) {
+	saved := registeredCommands
+	t.Cleanup(func() { registeredCommands = saved })
+	registerCommand(func() *cobra.Command {
+		return &cobra.Command{Use: "registered-test", RunE: func(*cobra.Command, []string) error { return nil }}
+	})
+
+	root := newRootCmd()
+	cmd, _, err := root.Find([]string{"registered-test"})
+	require.NoError(t, err)
+	assert.Equal(t, "registered-test", cmd.Name())
+	// Added after the built-in commands
+	names := []string{}
+	for _, child := range root.Commands() {
+		names = append(names, child.Name())
+	}
+	assert.Contains(t, names, "registered-test")
+	assert.Contains(t, names, "validate")
 }

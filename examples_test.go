@@ -48,6 +48,7 @@ func TestExamplesFlag(t *testing.T) {
 		{"run", "--examples"},
 		{"apply", "--examples"},
 		{"schema", "--examples"},
+		{"skill", "--examples"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			cmd := newRootCmd()

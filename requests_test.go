@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,6 +190,24 @@ func TestRetryTransportHonorsRetryAfter(t *testing.T) {
 	resp.Body.Close()
 	require.Len(t, times, 2)
 	assert.GreaterOrEqual(t, times[1].Sub(times[0]), 900*time.Millisecond, "the retry waits as asked")
+}
+
+func TestRetryTransportLogsTheTarget(t *testing.T) {
+	fastRetries(t)
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	server, _ := failingServer(t, 1, http.StatusServiceUnavailable, "ok")
+
+	ctx := withTargetLabel(context.Background(), "t100")
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	resp, err := RequestSettings{Retries: 1}.HTTPClient().Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	assert.Contains(t, logs.String(), "Retrying request")
+	assert.Contains(t, logs.String(), "tenant=t100")
+	assert.Empty(t, targetLogArgs(context.Background()))
 }
 
 func TestRetryTransportStopsWhenCancelled(t *testing.T) {

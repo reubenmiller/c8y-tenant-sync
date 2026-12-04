@@ -43,6 +43,26 @@ type RunReport struct {
 	Error           string         `json:"error,omitempty"`
 	Summary         ReportSummary  `json:"summary"`
 	Results         []ReportResult `json:"results"`
+	// Sections are the elapsed times of the sections which run once per
+	// run (such as tenants), and Targets those of each target and its
+	// sections, in the order the targets started
+	Sections []ReportSectionTiming `json:"sections,omitempty"`
+	Targets  []ReportTargetTiming  `json:"targets,omitempty"`
+}
+
+// ReportTargetTiming is the elapsed time of a target and of its sections,
+// summed over the attempts of the run
+type ReportTargetTiming struct {
+	// Tenant is the label of the target: its tenant ID, or "current"
+	Tenant          string                `json:"tenant"`
+	DurationSeconds float64               `json:"durationSeconds"`
+	Sections        []ReportSectionTiming `json:"sections,omitempty"`
+}
+
+// ReportSectionTiming is the elapsed time of a section
+type ReportSectionTiming struct {
+	Section         string  `json:"section"`
+	DurationSeconds float64 `json:"durationSeconds"`
 }
 
 // ReportSummary aggregates the results of a run
@@ -217,6 +237,43 @@ func BuildRunReport(results []ChangeResult, redactor *Redactor, manifest, host s
 	return report
 }
 
+// reportSeconds converts a duration to seconds, rounded to milliseconds
+func reportSeconds(d time.Duration) float64 {
+	return float64(d.Milliseconds()) / 1000
+}
+
+// AddTimings adds the elapsed times of the targets and their sections to
+// the report. The sections which run once per run (target "") go to
+// Sections.
+func (r *RunReport) AddTimings(timings []TargetTiming) {
+	for _, timing := range timings {
+		sections := make([]ReportSectionTiming, 0, len(timing.Sections))
+		for _, section := range timing.Sections {
+			sections = append(sections, ReportSectionTiming{Section: section.Section, DurationSeconds: reportSeconds(section.Duration)})
+		}
+		if timing.Target == "" {
+			r.Sections = append(r.Sections, sections...)
+			continue
+		}
+		r.Targets = append(r.Targets, ReportTargetTiming{
+			Tenant:          timing.Target,
+			DurationSeconds: reportSeconds(timing.Duration),
+			Sections:        sections,
+		})
+	}
+}
+
+// targetDuration returns the elapsed time of a target in seconds, and
+// whether the report has it
+func (r *RunReport) targetDuration(tenant string) (float64, bool) {
+	for _, timing := range r.Targets {
+		if timing.Tenant == tenant {
+			return timing.DurationSeconds, true
+		}
+	}
+	return 0, false
+}
+
 // JSON renders the report as indented JSON
 func (r *RunReport) JSON() ([]byte, error) {
 	out, err := json.MarshalIndent(r, "", "  ")
@@ -277,6 +334,9 @@ func (r *RunReport) Markdown() string {
 	for _, tenant := range tenants {
 		if grouped {
 			fmt.Fprintf(&b, "### Tenant %s\n\n", mdCode(tenant))
+			if seconds, ok := r.targetDuration(tenant); ok {
+				fmt.Fprintf(&b, "Duration: %.1fs\n\n", seconds)
+			}
 		}
 		var changed, unchanged []ReportResult
 		for _, result := range groups[tenant] {

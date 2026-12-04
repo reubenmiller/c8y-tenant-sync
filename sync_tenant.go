@@ -152,11 +152,14 @@ func (s *Syncer) SyncFeatures(ctx context.Context, specs []FeatureSpec) error {
 // unknown state (no override set, or the list not being readable) simply
 // means the toggle is written without change detection.
 func (s *Syncer) featureOverride(ctx context.Context, key, tenantID string) (active bool, known bool) {
-	if s.featureOverrides == nil {
-		s.featureOverrides = make(map[string]map[string]bool)
-	}
-	states, ok := s.featureOverrides[key]
-	if !ok {
+	// Targets which need the list at the same time wait for one read
+	var states map[string]bool
+	st := s.state()
+	st.once("featureOverrides\x00"+key, func() bool {
+		var ok bool
+		states, ok = st.root.featureOverrides[key]
+		return ok
+	}, func() {
 		states = make(map[string]bool)
 		result := s.Client.Features.Tenants.List(ctx, key)
 		if result.Err == nil {
@@ -167,8 +170,13 @@ func (s *Syncer) featureOverride(ctx context.Context, key, tenantID string) (act
 				states[item.TenantId()] = item.Active()
 			}
 		}
-		s.featureOverrides[key] = states
-	}
+		s.locked(func(root *Syncer) {
+			if root.featureOverrides == nil {
+				root.featureOverrides = make(map[string]map[string]bool)
+			}
+			root.featureOverrides[key] = states
+		})
+	})
 	active, known = states[tenantID]
 	return active, known
 }
@@ -326,11 +334,11 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 	if s.activeTarget != nil {
 		tenantID = s.activeTarget.TenantID
 	}
-	if tenantID == "" && current && s.baseTenantID != "" {
+	if base := s.knownBaseTenant(); tenantID == "" && current && base != "" {
 		// Already read by an earlier section (microservices before
 		// applications) together with its subscriptions
-		if _, ok := s.subscriptionCache[s.baseTenantID]; ok {
-			tenantID = s.baseTenantID
+		if _, ok := s.cachedSubscriptions(base); ok {
+			tenantID = base
 		}
 	}
 	if tenantID == "" {
@@ -340,8 +348,8 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			return fmt.Errorf("failed to get current tenant: %w", tenant.Err)
 		}
 		tenantID = tenant.Data.Name()
-		if s.baseTenantID == "" && current {
-			s.baseTenantID = tenantID
+		if current {
+			s.setBaseTenant(tenantID)
 		}
 		if current {
 			// The current tenant response also lists its subscriptions
@@ -381,14 +389,15 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 		if entry.hosted != nil {
 			// Only a subscription to the tenant-owned copy counts, not one to
 			// a built-in application of the same name
-			isSubscribed = isSubscribed && subscribed.OwnerTenant == s.appOwners[entry.name]
+			owner := s.appOwner(entry.name)
+			isSubscribed = isSubscribed && subscribed.OwnerTenant == owner
 			if !isSubscribed {
-				_, isSubscribed = subs.findOwned(entry.name, entry.appType, s.appOwners[entry.name])
+				_, isSubscribed = subs.findOwned(entry.name, entry.appType, owner)
 			}
-			if previous := s.appRenames[entry.name]; !isSubscribed && previous != "" {
+			if previous := s.appRename(entry.name); !isSubscribed && previous != "" {
 				// The subscriptions were read before the application was
 				// renamed in this run
-				_, isSubscribed = subs.findOwned(previous, entry.appType, s.appOwners[entry.name])
+				_, isSubscribed = subs.findOwned(previous, entry.appType, owner)
 			}
 		}
 		if known && isSubscribed {
@@ -399,7 +408,7 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 
 		result := s.Client.Applications.Subscribe(ctx, tenantID, selfLink)
 		if result.Err != nil {
-			if detail, skip := s.foreignOwnerSkip(ctx, result.Err, s.appOwners[entry.name], tenantID, "subscribe"); skip {
+			if detail, skip := s.foreignOwnerSkip(ctx, result.Err, s.appOwner(entry.name), tenantID, "subscribe"); skip {
 				s.record(entry.section, entry.name, ActionSkipped, detail, nil)
 				continue
 			}
@@ -462,24 +471,26 @@ func subscriptionErrorHint(err error, tenantID string) error {
 // Returns the application self link and whether to continue with subscription.
 //
 // Successful results are cached by name so that the create/upload work (and
-// its result records) happen only once when applying to multiple tenants.
+// its result records) happen only once when applying to multiple tenants;
+// targets which need the application at the same time wait for the first.
 func (s *Syncer) ensureApplication(ctx context.Context, entry appEntry) (string, bool) {
 	if entry.hosted != nil {
 		return s.ensureHostedApplication(ctx, *entry.hosted)
 	}
-	if selfLink, ok := s.appSelfLinks[entry.name]; ok {
-		return selfLink, true
-	}
+	return s.ensureAppSelfLink(entry.name, func() (string, bool) {
+		return s.createApplication(ctx, entry)
+	})
+}
 
+// createApplication is ensureApplication for an application which is not in
+// the cache yet
+func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string, bool) {
 	// Prefer the application owned by the tenant running the sync: another
 	// tenant may publish an application of the same name, which this tenant
 	// can't subscribe to other tenants
 	app := s.Client.Applications.Get(ctx, s.applicationRef(ctx, entry.name, entry.appType, s.baseTenant(ctx)))
 	if app.Err == nil {
-		if s.appOwners == nil {
-			s.appOwners = map[string]string{}
-		}
-		s.appOwners[entry.name] = app.Data.Get("owner.tenant.id").String()
+		s.setAppOwner(entry.name, app.Data.Get("owner.tenant.id").String())
 	}
 
 	if app.Err == nil && entry.source == nil {
@@ -816,9 +827,11 @@ func (s *Syncer) microserviceHosting(ctx context.Context) (string, bool) {
 
 // cacheAppSelfLink stores an application self link for reuse by later targets
 func (s *Syncer) cacheAppSelfLink(name, selfLink string) string {
-	if s.appSelfLinks == nil {
-		s.appSelfLinks = make(map[string]string)
-	}
-	s.appSelfLinks[name] = selfLink
+	s.locked(func(root *Syncer) {
+		if root.appSelfLinks == nil {
+			root.appSelfLinks = make(map[string]string)
+		}
+		root.appSelfLinks[name] = selfLink
+	})
 	return selfLink
 }

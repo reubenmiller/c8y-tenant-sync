@@ -137,6 +137,29 @@ func (s RequestSettings) HTTPClient() *http.Client {
 	return client
 }
 
+// targetLabelKey is the context key of the label of the target a request
+// is sent for
+type targetLabelKey struct{}
+
+// withTargetLabel returns a context whose requests are logged with the
+// label of their target, so a log line of a target applied at the same time
+// as others names its tenant
+func withTargetLabel(ctx context.Context, label string) context.Context {
+	if label == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, targetLabelKey{}, label)
+}
+
+// targetLogArgs returns the slog attributes which name the target of the
+// context (none without a target)
+func targetLogArgs(ctx context.Context) []any {
+	if label, ok := ctx.Value(targetLabelKey{}).(string); ok && label != "" {
+		return []any{"tenant", label}
+	}
+	return nil
+}
+
 // retryTransport retries idempotent requests on connection errors and on
 // 408, 429 and 5xx responses (except 501), and resumes interrupted
 // downloads with a Range request. timeout, when set, limits each attempt.
@@ -146,6 +169,7 @@ type retryTransport struct {
 	timeout time.Duration
 }
 
+// RoundTrip sends the request, retrying it as described on retryTransport
 func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	retryable := isIdempotentMethod(req.Method) && (req.Body == nil || req.Body == http.NoBody || req.GetBody != nil)
 	for attempt := 0; ; attempt++ {
@@ -173,7 +197,8 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			resp.Body.Close()
 		}
 		cancel()
-		slog.Warn("Retrying request", "method", req.Method, "url", redactURL(req.URL), "reason", reason, "retry", attempt+1, "of", t.retries, "wait", wait)
+		args := append(targetLogArgs(req.Context()), "method", req.Method, "url", redactURL(req.URL), "reason", reason, "retry", attempt+1, "of", t.retries, "wait", wait)
+		slog.Warn("Retrying request", args...)
 		if err := sleepContext(req.Context(), wait); err != nil {
 			return nil, err
 		}
@@ -299,13 +324,22 @@ func isIdempotentMethod(method string) bool {
 
 // shouldRetryResponse reports whether a request failed in a way which a
 // retry may fix: a connection error, a timeout, or a 408, 429 or 5xx
-// response (except 501 Not Implemented)
+// response (except 501 Not Implemented). A 429 which says the rate limit is
+// spent (x-ratelimit-remaining: 0) is only retried when a Retry-After
+// header asks for a wait of at most maxRetryAfter, since the limit may
+// reset only after an hour. A 403 is never retried, also not for a spent rate limit.
 func shouldRetryResponse(resp *http.Response, err error) bool {
 	if err != nil {
 		return true
 	}
 	switch code := resp.StatusCode; {
-	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests:
+	case code == http.StatusTooManyRequests:
+		if strings.TrimSpace(resp.Header.Get("X-Ratelimit-Remaining")) != "0" {
+			return true
+		}
+		delay, ok := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+		return ok && delay <= maxRetryAfter
+	case code == http.StatusRequestTimeout:
 		return true
 	case code == http.StatusNotImplemented:
 		return false

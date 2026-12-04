@@ -171,6 +171,23 @@ type TargetsSpec struct {
 	// Credentials configures how per-tenant credentials are obtained for
 	// tenants other than the current one
 	Credentials *TargetCredentials `yaml:"credentials" json:"credentials,omitempty" jsonschema:"description=How credentials for the other tenants are obtained (defaults to the serviceUser mode)"`
+
+	// Concurrency is the number of targets applied at the same time (nil:
+	// one after another). --target-concurrency overrides it.
+	Concurrency *int `yaml:"concurrency" json:"concurrency,omitempty" jsonschema:"description=Number of target tenants applied at the same time (default 1: one after another). Hooks of different targets may then run at the same time. --target-concurrency overrides it,minimum=1,maximum=20"`
+}
+
+// MaxTargetConcurrency is the highest accepted targets.concurrency and
+// --target-concurrency
+const MaxTargetConcurrency = 20
+
+// TargetConcurrency returns the number of targets applied at the same time
+// (1 when not set)
+func (t *TargetsSpec) TargetConcurrency() int {
+	if t == nil || t.Concurrency == nil {
+		return 1
+	}
+	return *t.Concurrency
 }
 
 // IncludesCurrent reports whether the current tenant is part of the targets
@@ -245,6 +262,9 @@ func (t *TargetsSpec) Validate() error {
 	}
 	if t.Selector != nil && t.Selector.Domain == "" && t.Selector.Company == "" {
 		return fmt.Errorf("selector requires at least one of: domain, company")
+	}
+	if t.Concurrency != nil && (*t.Concurrency < 1 || *t.Concurrency > MaxTargetConcurrency) {
+		return fmt.Errorf("concurrency must be between 1 and %d, got %d", MaxTargetConcurrency, *t.Concurrency)
 	}
 	if t.Current != nil && !*t.Current && !t.HasRemoteSelection() {
 		return fmt.Errorf("no tenants selected: current is false and no other selection mode is set")

@@ -75,8 +75,15 @@ type SourceResolver struct {
 	// copies of the resolver), so a source used by several entries, such as
 	// variants of one microservice, is downloaded once
 	downloads *downloadCache
+
+	// cache remembers the API responses and resolved sources of this run
+	// (shared by copies of the resolver), so every lookup is sent once
+	// however many entries, sections and targets use it
+	cache *sourceCache
 }
 
+// NewSourceResolver returns a resolver whose copies share one download,
+// API response and resolved source cache for the run
 func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolver {
 	return &SourceResolver{
 		BaseDir:      baseDir,
@@ -84,6 +91,7 @@ func NewSourceResolver(baseDir, workDir string, skipDownload bool) *SourceResolv
 		SkipDownload: skipDownload,
 		HTTPClient:   DefaultRequestSettings().HTTPClient(),
 		downloads:    &downloadCache{},
+		cache:        newSourceCache(),
 	}
 }
 
@@ -94,8 +102,23 @@ func (r *SourceResolver) withRequests(settings RequestSettings) *SourceResolver 
 	return r
 }
 
-// Resolve returns the artifacts described by the source
+// Resolve returns the artifacts described by the source. Remote sources
+// (GitHub, HTTP, Cloudsmith) are resolved once per run: later calls with
+// the same source get a copy of the first result, including its error.
 func (r *SourceResolver) Resolve(source Source) ([]ResolvedFile, error) {
+	if r.cache != nil {
+		if key, ok := r.resolveKey(source); ok {
+			return r.cache.resolveOnce(key, func() ([]ResolvedFile, error) {
+				return r.resolve(source)
+			})
+		}
+	}
+	return r.resolve(source)
+}
+
+// resolve returns the artifacts described by the source, without the
+// resolved source cache
+func (r *SourceResolver) resolve(source Source) ([]ResolvedFile, error) {
 	switch {
 	case source.Path != "":
 		return r.resolveLocal(source)
@@ -464,6 +487,8 @@ func githubToken(source *GitHubSource) string {
 	return os.Getenv("GH_TOKEN")
 }
 
+// githubGet reads a GitHub API resource into out, once per run (see
+// cachedGet)
 func (r *SourceResolver) githubGet(source *GitHubSource, url string, out any) error {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -475,18 +500,19 @@ func (r *SourceResolver) githubGet(source *GitHubSource, url string, out any) er
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 
-	resp, err := r.HTTPClient.Do(req)
+	resp, err := r.cachedGet(req, githubTokenHint)
 	if err != nil {
-		return err
+		return fmt.Errorf("github api request failed: %s: %w", url, err)
 	}
-	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body := resp.Body
+		if len(body) > 512 {
+			body = body[:512]
+		}
 		return fmt.Errorf("github api request failed: %s: %s: %s", url, resp.Status, strings.TrimSpace(string(body)))
 	}
 
-	return json.NewDecoder(resp.Body).Decode(out)
+	return json.Unmarshal(resp.Body, out)
 }
 
 // downloadAsset downloads a release asset to the resolver work directory.
@@ -526,6 +552,10 @@ func (r *SourceResolver) downloadAssetTo(source *GitHubSource, tag string, asset
 	if token := githubToken(source); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	// Assets are served by the API host, whose rate limit may be spent
+	if limit := r.cache.requestLimit(req); limit != nil {
+		return limit
+	}
 
 	resp, err := r.HTTPClient.Do(req)
 	if err != nil {
@@ -534,6 +564,13 @@ func (r *SourceResolver) downloadAssetTo(source *GitHubSource, tag string, asset
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			failed := &apiResponse{StatusCode: resp.StatusCode, Status: resp.Status, Header: resp.Header, Body: body}
+			if limit := r.rateLimitOf(req, failed, githubTokenHint); limit != nil {
+				return limit
+			}
+		}
 		return fmt.Errorf("download failed: %s", resp.Status)
 	}
 

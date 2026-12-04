@@ -62,11 +62,21 @@ func subscribedFromApplication(app jsonmodels.Application) subscribedApplication
 // "c8y currenttenant listApplications"); other tenants are read from the
 // parent tenant. The list is fetched once per tenant and run. When it can't be
 // read, ok is false and the subscription state is treated as unknown.
-func (s *Syncer) tenantSubscriptions(ctx context.Context, tenantID string, current bool) (subscriptions, bool) {
-	if cached, ok := s.subscriptionCache[tenantID]; ok {
-		return cached, true
-	}
+func (s *Syncer) tenantSubscriptions(ctx context.Context, tenantID string, current bool) (subs subscriptions, known bool) {
+	// Targets which need the list at the same time wait for one read
+	st := s.state()
+	st.once("subscriptions\x00"+tenantID, func() bool {
+		subs, known = st.root.subscriptionCache[tenantID]
+		return known
+	}, func() {
+		subs, known = s.readSubscriptions(ctx, tenantID, current)
+	})
+	return subs, known
+}
 
+// readSubscriptions is tenantSubscriptions for a tenant whose subscriptions
+// are not cached: it reads and caches them
+func (s *Syncer) readSubscriptions(ctx context.Context, tenantID string, current bool) (subscriptions, bool) {
 	var subs subscriptions
 	if current {
 		// The same request as "c8y currenttenant listApplications"
@@ -95,11 +105,14 @@ func (s *Syncer) tenantSubscriptions(ctx context.Context, tenantID string, curre
 	return subs, true
 }
 
+// cacheSubscriptions caches the subscribed applications of a tenant
 func (s *Syncer) cacheSubscriptions(tenantID string, subs subscriptions) {
-	if s.subscriptionCache == nil {
-		s.subscriptionCache = map[string]subscriptions{}
-	}
-	s.subscriptionCache[tenantID] = subs
+	s.locked(func(root *Syncer) {
+		if root.subscriptionCache == nil {
+			root.subscriptionCache = map[string]subscriptions{}
+		}
+		root.subscriptionCache[tenantID] = subs
+	})
 }
 
 // subscriptionsFromCurrentTenant reads the subscriptions from the
@@ -113,13 +126,19 @@ func subscriptionsFromCurrentTenant(references []gjson.Result) subscriptions {
 }
 
 // baseTenant returns the tenant of the credentials running the sync
-func (s *Syncer) baseTenant(ctx context.Context) string {
-	if s.baseTenantID == "" {
+func (s *Syncer) baseTenant(ctx context.Context) (tenantID string) {
+	// Targets which need it at the same time wait for one read
+	st := s.state()
+	st.once("baseTenant", func() bool {
+		tenantID = st.root.baseTenantID
+		return tenantID != ""
+	}, func() {
 		if tenant := s.Client.Tenants.Current.Get(ctx, currenttenant.GetOptions{}); tenant.Err == nil {
-			s.baseTenantID = tenant.Data.Name()
+			tenantID = tenant.Data.Name()
+			s.setBaseTenant(tenantID)
 		}
-	}
-	return s.baseTenantID
+	})
+	return tenantID
 }
 
 // foreignOwnerSkip reports whether a failed (un)subscription is skipped: the

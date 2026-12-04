@@ -200,13 +200,14 @@ func (s *Syncer) renameDeployment(ctx context.Context, reader *api.Client, spec 
 // hasFailures reports whether a result of the section for the deployment
 // (or one of its versions) failed
 func (s *Syncer) hasFailures(section, key string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	st := s.state()
+	st.mu.Lock()
+	defer st.mu.Unlock()
 	var tenant string
 	if s.multiTarget && s.activeTarget != nil {
 		tenant = s.activeTarget.Label()
 	}
-	for _, result := range s.Results {
+	for _, result := range st.root.Results {
 		if result.Section != section || result.Action != ActionFailed || result.Tenant != tenant {
 			continue
 		}

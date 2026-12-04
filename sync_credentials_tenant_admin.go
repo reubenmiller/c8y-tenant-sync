@@ -113,7 +113,7 @@ func (s *Syncer) tenantAdminAuth(target Target) (authentication.AuthOptions, boo
 func (s *Syncer) tenantSpecFor(target Target) (ChildTenantSpec, string, bool) {
 	for _, spec := range s.tenantSpecs {
 		domain := strings.ToLower(strings.TrimSpace(spec.Domain))
-		createdID := s.createdTenants[domain]
+		createdID := s.createdTenant(domain)
 		switch {
 		case spec.ID != "" && strings.EqualFold(spec.ID, target.TenantID),
 			createdID != "" && createdID == target.TenantID,

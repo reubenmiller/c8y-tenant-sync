@@ -125,27 +125,34 @@ func TestForEachTargetStopsStartingWhenCancelled(t *testing.T) {
 
 // N targets applied N at a time give the results of a sequential run
 func TestConcurrentTargetsMatchSequentialResults(t *testing.T) {
-	manifest := &Manifest{
-		Commands: []CommandGroupSpec{
-			{Name: "first", Actions: []string{"echo a", "sleep 0.05", "echo b"}},
-			{Name: "second", Actions: []string{"echo c"}},
-		},
+	// The first group of each target waits until the given number of targets
+	// arrived, so with more than one it only ends when the targets run at
+	// the same time
+	manifest := func(meet int) *Manifest {
+		arrive := fmt.Sprintf(`touch "arrived.$C8Y_TENANT"; while [ "$(ls arrived.* | wc -l)" -lt %d ]; do sleep 0.01; done`, meet)
+		return &Manifest{
+			Commands: []CommandGroupSpec{
+				{Name: "first", Actions: []string{"echo a", arrive, "echo b"}},
+				{Name: "second", Actions: []string{"echo c"}},
+			},
+		}
 	}
 	only := []string{SectionCommands}
+	// Only ends the wait when the targets do not run at the same time
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
 	var sequentialOut bytes.Buffer
 	sequential, _ := targetsSyncer(t, 1, &sequentialOut)
-	require.NoError(t, sequential.applyTargets(context.Background(), manifest, concurrentTargets(4), only))
+	require.NoError(t, sequential.applyTargets(ctx, manifest(1), concurrentTargets(4), only))
 
 	var concurrentOut bytes.Buffer
 	concurrent, _ := targetsSyncer(t, 4, &concurrentOut)
-	started := time.Now()
-	require.NoError(t, concurrent.applyTargets(context.Background(), manifest, concurrentTargets(4), only))
-	elapsed := time.Since(started)
+	require.NoError(t, concurrent.applyTargets(ctx, manifest(4), concurrentTargets(4), only))
+	require.NoError(t, ctx.Err(), "the targets did not run at the same time")
 
 	require.Len(t, concurrent.Results, 16)
 	assert.ElementsMatch(t, resultKeys(sequential.Results), resultKeys(concurrent.Results))
-	assert.Less(t, elapsed, 4*50*time.Millisecond, "the targets ran at the same time")
 	assert.NotContains(t, sequentialOut.String(), "started", "no progress lines one after another")
 	assert.Contains(t, concurrentOut.String(), "▶ t1 started")
 

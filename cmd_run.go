@@ -57,6 +57,8 @@ type runOptions struct {
 	// again, and retryFailedDelay the wait before the first retry
 	retryFailed      int
 	retryFailedDelay time.Duration
+	// onError is what to do after a target stops with an error
+	onError string
 
 	allowRemoteCommands bool
 }
@@ -104,6 +106,7 @@ Exit codes:
 			example{"run tenant.yaml --all-children", "Apply the manifest to all child tenants of the current tenant"},
 			example{"run tenant.yaml --all-children --workers 4", "Apply the manifest to all child tenants, four tenants at a time"},
 			example{"run tenant.yaml --all-children --workers 4 --noProgress", "Apply to all child tenants four at a time, with plain output instead of the live progress view"},
+			example{"run tenant.yaml --all-children --on-error continue", "Apply to all child tenants, also when one of them stops with an error"},
 			example{"run tenant.yaml --target-selector \"domain=*.example.com\"", "Apply the manifest to the tenants with a matching domain"},
 			example{"run tenant.yaml --ignore-targets", "Apply the manifest to the current tenant only, ignoring its targets section"},
 			example{"run tenant.yaml --report report.json --report report.md", "Write a JSON and a Markdown report of the run"},
@@ -135,6 +138,7 @@ Exit codes:
 	opts.retries = flags.Int("retries", DefaultRequestRetries, fmt.Sprintf("How often a failed request is retried (0-%d): downloads and idempotent platform requests on connection errors, 408, 429 and 5xx (overrides requests.retries)", MaxRequestRetries))
 	opts.timeout = flags.Duration("timeout", 0, "Time limit of a single request, e.g. 10m (default: no limit for platform requests, 30m for downloads; overrides requests.timeout)")
 	flags.IntVar(&opts.retryFailed, "retry-failed", 0, fmt.Sprintf("After the run, apply the sections with failed items again, up to this many times (0-%d), for the tenants they failed in. Items which succeeded are not changed again", MaxRetryFailed))
+	flags.StringVar(&opts.onError, "on-error", OnErrorStop, "What to do after a target tenant stops with an error (such as a failing pre hook, or credentials which can't be obtained): "+OnErrorStop+" starts no further tenants, "+OnErrorContinue+" applies the other tenants too and reports all errors at the end. A failed item is not such an error: it never stops the run")
 	flags.DurationVar(&opts.retryFailedDelay, "retry-failed-delay", defaultRetryDelay, "Wait before the first --retry-failed retry, doubled for each further one (at most "+shortDuration(maxRetryDelay)+")")
 	flags.StringArrayVar(&opts.manifests, "manifest", nil, "Path or URL of the tenant manifest file, or - to read it from stdin (default: tenant.yaml); repeat to merge several manifests in order (later files win)")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to apply (default: all). Sections: "+strings.Join(SectionOrder, ", "))
@@ -169,6 +173,7 @@ Exit codes:
 	_ = cmd.RegisterFlagCompletionFunc("secrets-encryption", cobra.FixedCompletions(SecretsEncryptionModes, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("secrets-file", completeManifestFiles)
 	_ = cmd.RegisterFlagCompletionFunc("wait", cobra.FixedCompletions(WaitModes, cobra.ShellCompDirectiveNoFileComp))
+	_ = cmd.RegisterFlagCompletionFunc("on-error", cobra.FixedCompletions(OnErrorModes, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("report-format", cobra.FixedCompletions(ReportFormats, cobra.ShellCompDirectiveNoFileComp))
 	_ = cmd.RegisterFlagCompletionFunc("credentials-mode", cobra.FixedCompletions(
 		[]string{CredentialsModeServiceUser, CredentialsModeSessions, CredentialsModeTenantAdmin, CredentialsModeAuto}, cobra.ShellCompDirectiveNoFileComp))
@@ -289,6 +294,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 	waitMode := strings.ToLower(strings.TrimSpace(opts.wait))
 	if waitMode != "" && !slices.Contains(WaitModes, waitMode) {
 		return fmt.Errorf("invalid --wait %q: use %s", opts.wait, strings.Join(WaitModes, ", "))
+	}
+
+	onError := strings.ToLower(strings.TrimSpace(opts.onError))
+	if !slices.Contains(OnErrorModes, onError) {
+		return fmt.Errorf("invalid --on-error %q: use %s", opts.onError, strings.Join(OnErrorModes, " or "))
 	}
 
 	encryption := SecretsEncryption(strings.ToLower(strings.TrimSpace(opts.secretsEncryption)))
@@ -447,6 +457,8 @@ func runSync(opts *runOptions, args []string) (err error) {
 		RetryDelay:   opts.retryFailedDelay,
 
 		GitHubActions: runtime.GitHubActions,
+
+		ContinueOnError: onError == OnErrorContinue,
 	}
 	if live != nil {
 		syncer.live = live.view
@@ -487,6 +499,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 	}()
 
 	if applyErr != nil {
+		if errors.As(applyErr, new(*targetErrors)) {
+			// The run continued after the errors (--on-error continue), so the
+			// failed items of the other targets are listed too
+			syncer.PrintSummary(elapsed)
+		}
 		return applyErr
 	}
 

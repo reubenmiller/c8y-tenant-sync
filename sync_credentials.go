@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -99,6 +100,11 @@ var credentialsReleaseTimeout = 2 * time.Minute
 // roles the service users need (serviceUser mode). The returned release,
 // when not nil, must be called after the run, also when an error is
 // returned (credentials may have been provisioned before the error).
+//
+// With ContinueOnError, a target whose own credentials can't be obtained (no
+// session, a rejected login, a subscription which fails) gets the error as
+// its credentialsErr and the other targets are prepared. Errors which affect
+// every target are still returned.
 func (s *Syncer) resolveTargetCredentials(ctx context.Context, targets []Target, spec *TargetsSpec, roles []string) (releaseCredentials, error) {
 	needed := false
 	for _, target := range targets {
@@ -201,30 +207,45 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 
 	// Subscribe the placeholder to every target tenant (409 = already
 	// subscribed), as many tenants at a time as targets are applied
-	var pending []string
-	for _, target := range targets {
-		if target.Current || target.Auth != nil {
+	var pending []*Target
+	for i := range targets {
+		if !targets[i].needsCredentials() {
 			continue
 		}
-		pending = append(pending, target.TenantID)
+		pending = append(pending, &targets[i])
 	}
 	done := make([]bool, len(pending))
 	subscribeErr := forEachTarget(ctx, len(pending), min(max(s.targetConcurrency, 1), len(pending)), func(i int) error {
-		result := s.Client.Microservices.Subscribe(ctx, pending[i], selfLink)
+		if s.ContinueOnError && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		result := s.Client.Microservices.Subscribe(ctx, pending[i].TenantID, selfLink)
 		if result.Err != nil {
-			return fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, pending[i], result.Err)
+			err := fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, pending[i].TenantID, result.Err)
+			if s.ContinueOnError {
+				pending[i].credentialsErr = err
+				return nil
+			}
+			return err
 		}
 		done[i] = true
 		return nil
 	})
 	// The tenants subscribed before an error are unsubscribed on release
-	for i, tenantID := range pending {
+	for i, target := range pending {
 		if done[i] {
-			subscribed = append(subscribed, tenantID)
+			subscribed = append(subscribed, target.TenantID)
 		}
+	}
+	if s.ContinueOnError && ctx.Err() != nil {
+		return release, ctx.Err()
 	}
 	if subscribeErr != nil {
 		return release, subscribeErr
+	}
+	if !slices.ContainsFunc(targets, Target.needsCredentials) {
+		// No target could be subscribed (ContinueOnError)
+		return release, nil
 	}
 
 	// Fetch the per-tenant service users via the application bootstrap user
@@ -248,7 +269,7 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 		s.Requests.ApplyTo(bootstrapClient)
 	}
 
-	users, err := fetchServiceUsers(ctx, bootstrapClient, name, targets)
+	users, err := s.serviceUsers(ctx, bootstrapClient, name, targets)
 	if err != nil {
 		return release, err
 	}
@@ -260,25 +281,32 @@ func (s *Syncer) resolveServiceUserCredentials(ctx context.Context, targets []Ta
 	// temporary application is always new, so its subscriptions are too.
 	if !temporary {
 		if outdated := s.tenantsWithOtherServiceUserRoles(ctx, targets, users, roles); len(outdated) > 0 {
-			for _, tenantID := range outdated {
+			for _, target := range outdated {
+				tenantID := target.TenantID
 				fmt.Printf("🔑 Re-subscribing credentials application %q to tenant %s to grant the required roles\n", name, tenantID)
+				var err error
 				if result := s.Client.Microservices.Unsubscribe(ctx, tenantID, appID); result.Err != nil {
-					return release, fmt.Errorf("failed to unsubscribe credentials application %q from tenant %s: %w", name, tenantID, result.Err)
+					err = fmt.Errorf("failed to unsubscribe credentials application %q from tenant %s: %w", name, tenantID, result.Err)
+				} else if result := s.Client.Microservices.Subscribe(ctx, tenantID, selfLink); result.Err != nil {
+					err = fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, tenantID, result.Err)
 				}
-				if result := s.Client.Microservices.Subscribe(ctx, tenantID, selfLink); result.Err != nil {
-					return release, fmt.Errorf("failed to subscribe credentials application %q to tenant %s: %w", name, tenantID, result.Err)
+				if err != nil {
+					if !s.ContinueOnError || ctx.Err() != nil {
+						return release, err
+					}
+					target.credentialsErr = err
 				}
 				delete(users, tenantID)
 			}
 			// The new subscriptions have new service users
-			if users, err = fetchServiceUsers(ctx, bootstrapClient, name, targets); err != nil {
+			if users, err = s.serviceUsers(ctx, bootstrapClient, name, targets); err != nil {
 				return release, err
 			}
 		}
 	}
 
 	for i := range targets {
-		if targets[i].Current || targets[i].Auth != nil {
+		if !targets[i].needsCredentials() {
 			continue
 		}
 		auth := users[targets[i].TenantID]
@@ -336,7 +364,9 @@ type goc8ycliSession struct {
 }
 
 // resolveSessionCredentials reads go-c8y-cli session files and matches them
-// to the targets by tenant ID and then by domain (against the session host)
+// to the targets by tenant ID and then by domain (against the session host).
+// With ContinueOnError, a target without a usable session gets the error as its
+// credentialsErr instead.
 func (s *Syncer) resolveSessionCredentials(targets []Target, spec *TargetsSpec) error {
 	home := ""
 	if spec.Credentials != nil {
@@ -360,16 +390,25 @@ func (s *Syncer) resolveSessionCredentials(targets []Target, spec *TargetsSpec) 
 
 	var missing []string
 	for i := range targets {
-		if targets[i].Current || targets[i].Auth != nil {
+		if !targets[i].needsCredentials() {
 			continue
 		}
 		session := matchSession(sessions, targets[i])
+		if session == nil && s.ContinueOnError {
+			targets[i].credentialsErr = fmt.Errorf("no go-c8y-cli session found in %s", home)
+			continue
+		}
 		if session == nil {
 			missing = append(missing, targets[i].Label())
 			continue
 		}
 		if strings.HasPrefix(session.Password, "{encrypted}") {
-			return fmt.Errorf("session %s is encrypted: tenant-sync cannot decrypt go-c8y-cli sessions, store the password unencrypted or use the serviceUser credentials mode", session.Path)
+			err := fmt.Errorf("session %s is encrypted: tenant-sync cannot decrypt go-c8y-cli sessions, store the password unencrypted or use the serviceUser credentials mode", session.Path)
+			if s.ContinueOnError {
+				targets[i].credentialsErr = err
+				continue
+			}
+			return err
 		}
 		targets[i].Auth = &authentication.AuthOptions{
 			Tenant:   session.Tenant,
@@ -470,9 +509,38 @@ func stringSetEqual(a, b []string) bool {
 	return true
 }
 
+// missingServiceUsersError is returned when target tenants have no service
+// user of the credentials application
+type missingServiceUsersError struct {
+	application string
+	tenants     []string
+}
+
+func (e *missingServiceUsersError) Error() string {
+	return fmt.Sprintf("no service user available for tenant(s) %s: check that the subscription of application %q succeeded",
+		strings.Join(e.tenants, ", "), e.application)
+}
+
+// serviceUsers is fetchServiceUsers, except that with ContinueOnError a target
+// without a service user gets the error as its credentialsErr
+func (s *Syncer) serviceUsers(ctx context.Context, bootstrapClient *api.Client, name string, targets []Target) (map[string]authentication.AuthOptions, error) {
+	users, err := fetchServiceUsers(ctx, bootstrapClient, name, targets)
+	if !s.ContinueOnError || !errors.As(err, new(*missingServiceUsersError)) {
+		return users, err
+	}
+	for i := range targets {
+		if _, ok := users[targets[i].TenantID]; !ok && targets[i].needsCredentials() {
+			targets[i].credentialsErr = &missingServiceUsersError{application: name, tenants: []string{targets[i].TenantID}}
+		}
+	}
+	return users, nil
+}
+
 // fetchServiceUsers lists the service users of the placeholder application
 // by tenant. Service users for freshly subscribed tenants can take a moment
-// to appear, so it retries a few times until every target has one.
+// to appear, so it retries a few times until every target has one. When some
+// still have none, it returns the users found with a
+// missingServiceUsersError.
 func fetchServiceUsers(ctx context.Context, bootstrapClient *api.Client, name string, targets []Target) (map[string]authentication.AuthOptions, error) {
 	users := make(map[string]authentication.AuthOptions)
 	var missing []string
@@ -502,7 +570,7 @@ func fetchServiceUsers(ctx context.Context, bootstrapClient *api.Client, name st
 
 		missing = missing[:0]
 		for _, target := range targets {
-			if target.Current || target.Auth != nil {
+			if !target.needsCredentials() {
 				continue
 			}
 			if _, ok := users[target.TenantID]; !ok {
@@ -513,8 +581,7 @@ func fetchServiceUsers(ctx context.Context, bootstrapClient *api.Client, name st
 			return users, nil
 		}
 	}
-	return nil, fmt.Errorf("no service user available for tenant(s) %s: check that the subscription of application %q succeeded",
-		strings.Join(missing, ", "), name)
+	return users, &missingServiceUsersError{application: name, tenants: missing}
 }
 
 // serviceUserRetryDelay is the wait between service user lookups (shorter
@@ -525,15 +592,16 @@ var serviceUserRetryDelay = 2 * time.Second
 // user lacks one of the required roles, or has a section role which this run
 // doesn't need (so the credentials stay minimal). A tenant whose roles can't
 // be read is not reported: the sections then report any missing permission.
-func (s *Syncer) tenantsWithOtherServiceUserRoles(ctx context.Context, targets []Target, users map[string]authentication.AuthOptions, roles []string) []string {
+func (s *Syncer) tenantsWithOtherServiceUserRoles(ctx context.Context, targets []Target, users map[string]authentication.AuthOptions, roles []string) []*Target {
 	want := map[string]bool{}
 	for _, role := range roles {
 		want[role] = true
 	}
-	var outdated []string
-	for _, target := range targets {
+	var outdated []*Target
+	for i := range targets {
+		target := &targets[i]
 		auth, ok := users[target.TenantID]
-		if target.Current || target.Auth != nil || !ok {
+		if !target.needsCredentials() || !ok {
 			continue
 		}
 		user := s.Client.Users.Current.Get(api.WithAuth(ctx, auth))
@@ -557,7 +625,7 @@ func (s *Syncer) tenantsWithOtherServiceUserRoles(ctx context.Context, targets [
 			}
 		}
 		if differs {
-			outdated = append(outdated, target.TenantID)
+			outdated = append(outdated, target)
 		}
 	}
 	return outdated

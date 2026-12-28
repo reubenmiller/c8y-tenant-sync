@@ -223,6 +223,10 @@ type Syncer struct {
 	RetryFailed int
 	RetryDelay  time.Duration
 
+	// ContinueOnError continues with the other targets after one stopped with an
+	// error, and returns the errors of all of them (--on-error continue)
+	ContinueOnError bool
+
 	// retry selects what the current attempt applies again (nil: the first
 	// attempt applies everything), and attempt records how far it got
 	retry   *retryPlan
@@ -515,6 +519,11 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 			done = s.live.step(fmt.Sprintf("Preparing credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
 		}
 		release, credErr := s.resolveTargetCredentials(ctx, targets, spec, serviceUserRolesFor(manifest, s.retry.sections(only), creds))
+		for _, target := range targets {
+			if target.credentialsErr != nil {
+				pending--
+			}
+		}
 		if credErr == nil && pending > 0 {
 			done(fmt.Sprintf("Prepared credentials for %d %s", pending, plural(pending, "tenant", "tenants")))
 		} else {
@@ -556,21 +565,40 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 // applyTargets applies the manifest to the targets with a pool of
 // targetConcurrency workers (one after another by default). A failed target
 // stops only itself, but no further targets are started after it; the
-// targets already running finish (see forEachTarget).
+// targets already running finish (see forEachTarget). With ContinueOnError, only a
+// cancelled ctx stops further targets from starting, and the errors of all
+// failed targets are returned as targetErrors.
 func (s *Syncer) applyTargets(ctx context.Context, manifest *Manifest, targets []Target, only []string) error {
 	limit := min(max(s.targetConcurrency, 1), len(targets))
 	phase := s.startPhase(ctx, targetsPhaseTitle, len(targets), limit, true)
 	defer phase.end()
-	return forEachTarget(ctx, len(targets), limit, func(i int) error {
-		return s.runTarget(ctx, manifest, &targets[i], only, phase)
+	if !s.ContinueOnError {
+		return forEachTarget(ctx, len(targets), limit, func(i int) error {
+			return s.runTarget(ctx, manifest, &targets[i], only, phase)
+		})
+	}
+
+	s.state().failures.add(targets)
+	stopped := forEachTarget(ctx, len(targets), limit, func(i int) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The label of the current tenant can change while it is applied
+		label := targets[i].Label()
+		s.state().failures.set(label, s.runTarget(ctx, manifest, &targets[i], only, phase))
+		return nil
 	})
+	if stopped != nil {
+		stopped = ctx.Err()
+	}
+	return errors.Join(s.state().failures.err(), stopped)
 }
 
 // runTarget applies the manifest to one target through its own view of the
 // Syncer, which shares the run state (results, caches) with the other
 // targets. When other targets of the phase are applied at the same time,
 // the output of the target is grouped (or prefixed, see withTargetOutput)
-// and its error names the tenant.
+// and its error names the tenant, as it does with ContinueOnError.
 func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Target, only []string, phase *targetPhase) error {
 	view := s.forTarget(target)
 	concurrent := phase.concurrent()
@@ -587,8 +615,15 @@ func (s *Syncer) runTarget(ctx context.Context, manifest *Manifest, target *Targ
 		if s.multiTarget {
 			fmt.Fprintf(view.output(), "\n🏢 Tenant: %s\n", target.Description())
 		}
-		err := view.applyTarget(targetCtx, ctx, manifest, s.retry.targetSections(target.Label(), only))
-		if err != nil && concurrent {
+		err := target.credentialsErr
+		if err == nil {
+			err = view.applyTarget(targetCtx, ctx, manifest, s.retry.targetSections(target.Label(), only))
+		}
+		continued := s.ContinueOnError && s.multiTarget
+		if err != nil && continued {
+			fmt.Fprintf(view.output(), "  ✗ Tenant stopped: %s\n", err)
+		}
+		if err != nil && (concurrent || continued) {
 			err = fmt.Errorf("%s: %w", target.Label(), err)
 		}
 		return err

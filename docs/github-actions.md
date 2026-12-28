@@ -137,7 +137,7 @@ Notes:
 - With `environment: production` and required reviewers, the pull request preview and the nightly drift check wait for an approval too. If you only want approvals before applying, use a second environment for read-only runs (e.g. `production-readonly`, with credentials of a user who can only read) and pick it with `environment: ${{ github.event_name == 'push' && matrix.tenant || format('{0}-readonly', matrix.tenant) }}`.
 - `GITHUB_TOKEN` is only needed when the manifest uses [GitHub sources](../README.md#sources) or includes manifests from private repositories. The default `github.token` only reads the repository the workflow runs in; for releases of other private repositories, use a token with access to them.
 - `--fail-on-change` makes the drift check fail when the tenant differs from the manifest, so GitHub notifies you. The step summary lists the items which differ. Executed hook commands are not counted as changes.
-- To apply a manifest to several tenants from one job instead of a matrix, use [target tenants](../README.md#target-tenants) (`--target`, `--target-selector` or `--all-children`).
+- To apply a manifest to several tenants from one job instead of a matrix, use [target tenants](../README.md#target-tenants) (`--target`, `--target-selector` or `--all-children`). By default no further tenants are started after one stops with an error; add `--on-error continue` to apply the others too and get all errors at the end, like a matrix with `fail-fast: false`.
 
 ## Encrypted manifests
 

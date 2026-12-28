@@ -83,7 +83,7 @@ Known limits:
 | `toolVersion`, `manifest` | Version of tenant-sync and the manifest as given |
 | `host` | Cumulocity host of the session; left out in a dry run without a session |
 | `dryRun` | `true` for a dry run. Check it after an apply: `C8Y_SETTINGS_DEFAULTS_DRY` can turn an apply into a dry run |
-| `error` | Why the run stopped or was aborted |
+| `error` | Why the run stopped or was aborted. With `run --on-error continue`: the errors of all target tenants which stopped, one per line, each naming its tenant |
 | `summary.status` | `success`, or `failed` when an item failed or the run was aborted |
 | `summary.total`, `summary.changes`, `summary.counts` | Number of items, of created, updated, deleted and planned items, and of items per action |
 | `results[].tenant` | Target tenant; empty for the session tenant. In a dry run with targets it is the selection label, such as `all child tenants` |

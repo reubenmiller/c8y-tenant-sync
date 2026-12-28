@@ -102,6 +102,9 @@ type runState struct {
 	// timings are the elapsed times of the targets and their sections, in
 	// the order the targets started (summed over the attempts of the run)
 	timings []*TargetTiming
+	// failures holds the errors of the targets of a run with ContinueOnError (it
+	// has its own lock)
+	failures targetFailures
 
 	// outMu serializes the writes to the output of the run while targets
 	// are applied at the same time (grouped blocks, prefixed lines and

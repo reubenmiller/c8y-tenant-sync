@@ -88,6 +88,8 @@ elif [ "$code" -ne 0 ]; then
 fi
 ```
 
+A run over several target tenants starts no further tenants after one stops with an error. With `--on-error continue` it attempts all of them, exits `1`, and `error` in the report names every tenant which stopped.
+
 Up to v0.15.0, `--fail-on-change` exited `1` when it detected changes. Pipelines which test for a non-zero code work as before.
 
 ## What a dry run compares

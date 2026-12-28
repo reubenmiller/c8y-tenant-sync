@@ -71,3 +71,4 @@ These are hard rules.
 | GitHub rate limit | Ask the user to export `GITHUB_TOKEN` or `GH_TOKEN` in your shell |
 | No session or the wrong tenant | Ask the user which session to use (see [Before you start](#before-you-start)) |
 | Some items `failed` | Read `error` of those results; with the user's approval, run the apply again with `--retry-failed 2` |
+| One target tenant stopped the run | Read `error` of the report and fix the cause. To apply the other tenants anyway, with the user's approval, add `--on-error continue`: every tenant is attempted and `error` lists all which stopped |

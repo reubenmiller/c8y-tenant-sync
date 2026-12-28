@@ -11,7 +11,8 @@ import (
 )
 
 // fakeExistingConfiguration serves configuration items which already exist
-// (id 700 for "mosquitto", 710 for "collectd") and records uploads and updates
+// (id 700 for "mosquitto", 710 for "collectd") with an uploaded file, and
+// records uploads and updates
 func fakeExistingConfiguration(t *testing.T) *fakeC8y {
 	f := newFakeC8y(t)
 	existing := map[string]map[string]any{
@@ -34,21 +35,11 @@ func fakeExistingConfiguration(t *testing.T) *fakeC8y {
 		f.JSON("PUT /inventory/managedObjects/"+id, http.StatusOK, item)
 		f.JSON("POST /inventory/managedObjects/"+id+"/childAdditions", http.StatusCreated, map[string]any{})
 	}
+	fakeStoredFile(f, "old", "listener 1883\n")
+	fakeStoredFile(f, "old2", "Interval 10\n")
 	f.JSON("POST /inventory/binaries", http.StatusCreated, map[string]any{"id": "801", "self": f.server.URL + "/inventory/binaries/801"})
 	f.JSON("DELETE /inventory/binaries/old", http.StatusNoContent, nil)
 	return f
-}
-
-func TestConfigurationExistingIsNotReplacedWithoutForce(t *testing.T) {
-	f := fakeExistingConfiguration(t)
-	s := newFakeSyncer(t, f)
-
-	require.NoError(t, s.SyncConfiguration(context.Background(), []ConfigurationSpec{{
-		Name: "mosquitto", ConfigurationType: "mosquitto.conf", Content: "listener 8883\n",
-	}}))
-
-	assert.NotEqual(t, ActionFailed, resultFor(t, s, SectionConfiguration).Action)
-	assert.Empty(t, f.Requests(http.MethodPost, "/inventory/binaries"), "existing items are kept without force")
 }
 
 func TestConfigurationEntryForce(t *testing.T) {
@@ -56,8 +47,8 @@ func TestConfigurationEntryForce(t *testing.T) {
 	s := newFakeSyncer(t, f)
 
 	require.NoError(t, s.SyncConfiguration(context.Background(), []ConfigurationSpec{
-		{Name: "mosquitto", ConfigurationType: "mosquitto.conf", Content: "listener 8883\n", Replace: true},
-		// Not forced: stays as it is, although it is in the same run
+		{Name: "mosquitto", ConfigurationType: "mosquitto.conf", Content: "listener 1883\n", Replace: true},
+		// Same content and not forced: stays as it is, although it is in the same run
 		{Name: "collectd", ConfigurationType: "collectd.conf", Content: "Interval 10\n"},
 	}))
 
@@ -65,11 +56,11 @@ func TestConfigurationEntryForce(t *testing.T) {
 	mosquitto := results["mosquitto (mosquitto.conf)"]
 	require.NoError(t, mosquitto.Err)
 	assert.Equal(t, ActionUpdated, mosquitto.Action)
-	assert.NotEqual(t, ActionFailed, results["collectd (collectd.conf)"].Action)
+	assert.Equal(t, ActionUnchanged, results["collectd (collectd.conf)"].Action)
 
 	uploads := f.Requests(http.MethodPost, "/inventory/binaries")
 	require.Len(t, uploads, 1, "only the forced entry is uploaded")
-	assert.Contains(t, string(uploads[0].RawBody), "listener 8883", "the new content is uploaded")
+	assert.Contains(t, string(uploads[0].RawBody), "listener 1883", "the file is uploaded although its content is the same")
 	assert.NotContains(t, string(uploads[0].RawBody), "Interval 10")
 	assert.NotEmpty(t, f.Requests(http.MethodPut, "/inventory/managedObjects/700"), "the forced item is updated")
 	assert.Empty(t, f.Requests(http.MethodPut, "/inventory/managedObjects/710"), "the other item is not changed")

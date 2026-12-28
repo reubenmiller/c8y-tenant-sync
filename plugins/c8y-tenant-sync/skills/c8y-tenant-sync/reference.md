@@ -113,6 +113,8 @@ A dry run records every write as `planned`.
 | `alarmMapping`, `smartGroups`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments`, `deploymentManager` | Read the tenant and compare: report `unchanged` or `planned` |
 | All others, including `software`, `firmware`, `configuration`, `microservices`, `extensions`, `applications`, `tenantOptions`, `deviceGroups` | List the work they would do or check as `planned` without reading the tenant, on every dry run, also right after a successful apply |
 
+An apply compares more than a dry run. For `configuration`, it compares the uploaded file with inline `content` or the `source` file, and overwrites a file which differs, including one changed by hand in the tenant. A dry run does not show this, so tell the user before the apply. `replace: true` is not needed for changed content.
+
 So `run --dry --fail-on-change` exits `2` for almost any manifest with list-only sections. `2` from a dry run means "the run would write or check at least one item", not "the tenant differs". Verify an apply with its own report, not with a second dry run.
 
 A dry run does not resolve target tenants either: results carry labels such as `all child tenants` or `tenants matching domain=...`. List the real tenants with a read-only command before asking for approval.

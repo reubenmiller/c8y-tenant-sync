@@ -2,10 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -334,30 +333,27 @@ func (e *Exporter) inlineConfiguration(ctx context.Context, spec *ConfigurationS
 	if !e.ConfigurationContent {
 		return omitConfigUploaded, nil
 	}
-	parsed, err := url.Parse(spec.URL)
-	if err != nil || !slices.ContainsFunc(e.tenantHosts, func(host string) bool { return strings.EqualFold(host, parsed.Host) }) {
-		// The same ID can be another file in this tenant
+	id, ok := tenantBinaryID(spec.URL, e.tenantHosts...)
+	if !ok {
 		return omitConfigForeign, nil
 	}
-	id := parsed.Path[strings.LastIndex(parsed.Path, "/")+1:]
 
-	binary := e.Client.ManagedObjects.Get(ctx, id, managedobjects.GetOptions{})
-	if binary.Err != nil {
-		if binary.HTTPStatus == http.StatusNotFound {
-			return omitConfigMissing, nil
-		}
-		return "", fmt.Errorf("get the uploaded file: %w", binary.Err)
+	var filename string
+	stored, err := openTenantBinary(ctx, e.Client, id, func(binary binaryInfo) bool {
+		filename = binary.Name
+		return binary.Length <= maxInlineConfigurationSize
+	})
+	if errors.Is(err, errBinaryMissing) {
+		return omitConfigMissing, nil
 	}
-	if binary.Data.Get("length").Int() > maxInlineConfigurationSize {
+	if err != nil {
+		return "", err
+	}
+	if stored == nil {
 		return omitConfigTooLarge, nil
 	}
-
-	download := e.Client.Binaries.Download(ctx, id)
-	if download.Err != nil {
-		return "", fmt.Errorf("download the uploaded file: %w", download.Err)
-	}
-	defer download.Data.Close()
-	content, err := io.ReadAll(io.LimitReader(download.Data.Reader(), maxInlineConfigurationSize+1))
+	defer stored.Close()
+	content, err := io.ReadAll(io.LimitReader(stored, maxInlineConfigurationSize+1))
 	if err != nil {
 		return "", fmt.Errorf("download the uploaded file: %w", err)
 	}
@@ -372,8 +368,8 @@ func (e *Exporter) inlineConfiguration(ctx context.Context, spec *ConfigurationS
 
 	spec.URL = ""
 	spec.Content = string(content)
-	if name := binary.Data.Name(); name != spec.Name && !strings.ContainsAny(name, `/\`) {
-		spec.Filename = name
+	if filename != spec.Name && !strings.ContainsAny(filename, `/\`) {
+		spec.Filename = filename
 	}
 	return "", nil
 }

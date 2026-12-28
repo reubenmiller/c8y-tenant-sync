@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/authentication"
@@ -87,7 +89,11 @@ func targetFromTenant(item jsonmodels.Tenant) Target {
 
 // resolveTargets expands the targets spec into the list of tenants the
 // manifest is applied to. The current tenant (when included) is always first.
-func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Target, error) {
+//
+// expected are the domains of tenants which may not exist yet (the tenants
+// section creates them): a missing one is left out instead of failing, and a
+// selection without any match returns no targets.
+func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec, expected ...string) ([]Target, error) {
 	if !spec.HasRemoteSelection() {
 		// Current tenant only: the base credentials apply and no tenant
 		// lookups are needed (preserves the single-tenant behaviour)
@@ -123,7 +129,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 		for _, item := range children {
 			add(targetFromTenant(item))
 		}
-		if len(children) == 0 {
+		if len(children) == 0 && len(expected) == 0 {
 			fmt.Printf("⚠️  targets.allChildren matched no child tenants of %s\n", currentID)
 		}
 	}
@@ -165,7 +171,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			found = true
 			break
 		}
-		if !found {
+		if !found && !containsFold(expected, entry) {
 			return nil, fmt.Errorf("no tenant found with domain %q", entry)
 		}
 	}
@@ -186,15 +192,56 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec) ([]Targe
 			add(targetFromTenant(item))
 			count++
 		}
-		if count == 0 {
+		if count == 0 && len(expected) == 0 {
 			fmt.Printf("⚠️  targets.selector matched no tenants\n")
 		}
 	}
 
-	if len(targets) == 0 {
-		return nil, fmt.Errorf("targets did not match any tenant")
+	if len(targets) == 0 && len(expected) == 0 {
+		return nil, errNoTargets
 	}
 	return targets, nil
+}
+
+// errNoTargets is returned when the targets section selects no tenant
+var errNoTargets = errors.New("targets did not match any tenant")
+
+// containsFold reports whether the list has the value, ignoring case
+func containsFold(list []string, value string) bool {
+	return slices.ContainsFunc(list, func(item string) bool { return strings.EqualFold(item, value) })
+}
+
+// newTargetDomains returns the domains of the child tenants of the tenants
+// section which the targets select but which are not among the resolved
+// targets: the ones the tenants section still has to create
+func newTargetDomains(spec *TargetsSpec, children []ChildTenantSpec, resolved []Target) []string {
+	if !spec.HasRemoteSelection() {
+		return nil
+	}
+	var domains []string
+	for _, child := range children {
+		known := slices.ContainsFunc(resolved, func(target Target) bool {
+			return strings.EqualFold(target.Domain, child.Domain) || (child.ID != "" && target.TenantID == child.ID)
+		})
+		selected := spec.AllChildren || containsFold(trimAll(spec.Tenants), child.Domain)
+		if selector := spec.Selector; selector != nil && !selected {
+			selected = matchesDomainGlob(selector.Domain, child.Domain) &&
+				(selector.Company == "" || selector.Company == child.Company)
+		}
+		if selected && !known {
+			domains = append(domains, child.Domain)
+		}
+	}
+	return domains
+}
+
+// trimAll returns the values without surrounding white space
+func trimAll(values []string) []string {
+	trimmed := make([]string, len(values))
+	for i, value := range values {
+		trimmed[i] = strings.TrimSpace(value)
+	}
+	return trimmed
 }
 
 // listChildTenants lists the child tenants of a parent tenant

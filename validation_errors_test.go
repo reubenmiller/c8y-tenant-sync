@@ -161,7 +161,7 @@ software:
 }
 
 func TestUnknownFieldHint(t *testing.T) {
-	assert.Equal(t, `did you mean "source"? Valid fields: name, url, namePrefix, type, typeMap, version, source`,
+	assert.Equal(t, `did you mean "source"? Valid fields: name, url, description, deviceType, namePrefix, type, typeMap, version, source`,
 		unknownFieldHint("sourcee", "main.SoftwareSpec"))
 	assert.Equal(t, `did you mean "items"? Valid fields: mode, items`,
 		unknownFieldHint("itemz", "main.managedListFields[main.ApplicationExtensionSpec]"))
@@ -172,7 +172,7 @@ func TestUnknownFieldHint(t *testing.T) {
 	// A shared prefix of 4 characters
 	assert.Contains(t, unknownFieldHint("namePrefixes", "main.SoftwareSpec"), `did you mean "namePrefix"?`)
 	// No suggestion
-	assert.Equal(t, "Valid fields: name, url, namePrefix, type, typeMap, version, source",
+	assert.Equal(t, "Valid fields: name, url, description, deviceType, namePrefix, type, typeMap, version, source",
 		unknownFieldHint("zzzzzz", "main.SoftwareSpec"))
 	// An unknown type gives no hint
 	assert.Empty(t, unknownFieldHint("x", "main.NoSuchType"))

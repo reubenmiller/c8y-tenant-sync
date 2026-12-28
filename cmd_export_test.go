@@ -89,9 +89,38 @@ func fakeExportTenant(t *testing.T) *fakeC8y {
 		},
 		"statistics": stats(),
 	}
+	repository := []map[string]any{
+		{"id": "50", "type": "c8y_Software", "name": "tedge", "softwareType": "apt"},
+		{"id": "51", "type": "c8y_SoftwareBinary", "c8y_Software": map[string]any{"version": "latest", "url": ""},
+			"additionParents": map[string]any{"references": []any{map[string]any{"managedObject": map[string]any{"id": "50"}}}}},
+		{"id": "52", "type": "c8y_Firmware", "name": "os-image"},
+		{"id": "53", "type": "c8y_FirmwareBinary", "c8y_Firmware": map[string]any{"version": "20260528.1440", "url": "https://example.com/os.img"},
+			"additionParents": map[string]any{"references": []any{map[string]any{"managedObject": map[string]any{"id": "52"}}}}},
+		{"id": "54", "type": "c8y_ConfigurationDump", "name": "agent", "configurationType": "json", "url": "https://example.com/agent.json"},
+	}
+	f.JSON("GET /user/t123/groups", http.StatusOK, map[string]any{
+		"groups": []map[string]any{
+			{"id": 7, "name": "operators", "description": "Site staff", "roles": map[string]any{"references": []map[string]any{
+				{"role": map[string]any{"id": "ROLE_INVENTORY_READ", "name": "ROLE_INVENTORY_READ"}},
+				{"role": map[string]any{"id": "ROLE_ALARM_READ"}},
+			}}},
+			{"id": 3, "name": "admins"},
+		},
+		"statistics": stats(),
+	})
 	f.Handle("GET /inventory/managedObjects", func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Query().Get("query"), "has(c8y_IsDynamicGroup)") {
 			writeJSON(w, http.StatusOK, map[string]any{"managedObjects": smartGroups, "statistics": stats()})
+			return
+		}
+		if strings.Contains(r.URL.Query().Get("query"), "type eq") {
+			objects := []any{}
+			for _, object := range repository {
+				if fakeQueryMatches(object, r.URL.Query().Get("query")) {
+					objects = append(objects, object)
+				}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"managedObjects": objects, "statistics": stats()})
 			return
 		}
 		writeJSON(w, http.StatusOK, deviceGroups)
@@ -233,6 +262,17 @@ func TestExportAllSections(t *testing.T) {
 			{Scope: "OPERATION", Permission: "ADMIN"},
 		}},
 	}, manifest.InventoryRoles)
+
+	// Global roles sorted by name, permissions sorted
+	assert.Equal(t, []GlobalRoleSpec{
+		{Name: "admins"},
+		{Name: "operators", Description: "Site staff", Permissions: AdditiveList("ROLE_ALARM_READ", "ROLE_INVENTORY_READ")},
+	}, manifest.GlobalRoles)
+
+	// The repositories (see also cmd_export_repository_test.go)
+	assert.Equal(t, []SoftwareSpec{{Name: "tedge", Version: "latest", Type: "apt"}}, manifest.Software)
+	assert.Equal(t, []FirmwareSpec{{Name: "os-image", Version: "20260528.1440", URL: "https://example.com/os.img"}}, manifest.Firmware)
+	assert.Equal(t, []ConfigurationSpec{{Name: "agent", ConfigurationType: "json", URL: "https://example.com/agent.json"}}, manifest.Configuration)
 
 	// Login options: the SSO client secret is replaced by an env reference,
 	// group and application IDs by names
@@ -393,5 +433,5 @@ func TestOutputFileFlagHasNoShorthand(t *testing.T) {
 }
 
 func TestExportCommandRejectsUnknownSection(t *testing.T) {
-	assert.ErrorContains(t, runRoot(t, "export", "--only", "software"), "unknown section")
+	assert.ErrorContains(t, runRoot(t, "export", "--only", "deviceProfiles"), "unknown section")
 }

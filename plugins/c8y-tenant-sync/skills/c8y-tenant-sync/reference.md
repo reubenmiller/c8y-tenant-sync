@@ -20,7 +20,7 @@ Back to [SKILL.md](SKILL.md).
       "path": "software[0].sourcee",
       "section": "software",
       "message": "field sourcee not found in type main.SoftwareSpec",
-      "hint": "did you mean \"source\"? Valid fields: name, url, namePrefix, type, typeMap, version, source",
+      "hint": "did you mean \"source\"? Valid fields: name, url, description, deviceType, namePrefix, type, typeMap, version, source",
       "schema": "c8y tenant-sync schema --section software -o text"
     }
   ],

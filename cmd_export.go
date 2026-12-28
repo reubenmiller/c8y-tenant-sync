@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/tenants/currenttenant"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/tenants/tenantoptions"
 	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/trustedcertificates/certificateauthority"
+	"github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/usergroups"
 	inventoryroles "github.com/reubenmiller/go-c8y/v2/pkg/c8y/api/userroles/inventory"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -36,9 +38,13 @@ var ExportSections = []string{
 	SectionApplications,
 	SectionDeviceGroups,
 	SectionSmartGroups,
+	SectionGlobalRoles,
 	SectionInventoryRoles,
 	SectionUsers,
 	SectionLoginOptions,
+	SectionSoftware,
+	SectionFirmware,
+	SectionConfiguration,
 	SectionDigitalTwin,
 	SectionSmartFunctions,
 	SectionDeploymentManager,
@@ -61,9 +67,11 @@ type exportOptions struct {
 	output      string
 	only        []string
 	allFeatures bool
-	force       bool
-	verbose     bool
-	debug       bool
+	// configurationContent writes uploaded configuration files inline
+	configurationContent bool
+	force                bool
+	verbose              bool
+	debug                bool
 }
 
 func newExportCmd() *cobra.Command {
@@ -90,6 +98,7 @@ The users section is opt-in: it is only exported when it is named in --only.
   and the devices in the groups are not exported)
 - smartGroups: the smart groups with name, description, query and their table settings (only
   those which differ from the UI default); the hidden helper groups the UI creates are not exported
+- globalRoles: all global roles (the built-in ones too) with their description and permissions
 - inventoryRoles: all inventory roles with their permissions (users' inventory roles are
   exported in the users section)
 - users (opt-in, only with --only users): the users with userName, email, firstName,
@@ -100,6 +109,11 @@ The users section is opt-in: it is only exported when it is named in --only.
 - loginOptions: the preferred login mode, the basic restrictions, the OAI-Secure session
   and the SSO login option (its client secret is never exported: it is replaced by a
   clientSecretFrom reference to the SSO_CLIENT_SECRET environment variable)
+- software, firmware: the versions which link to an external url or have no url, one entry
+  per version. Versions with a file uploaded to Cumulocity are not exported, since the file
+  would be missing in the manifest: add them with a source
+- configuration: the configuration items which link to an external url or have no url. The
+  text of uploaded files is only exported with --configuration-content (it can contain secrets)
 - digitalTwin: the tenant's own property and asset definitions (library definitions and
   definitions shared from the enterprise tenant are not exported)
 - smartFunctions: the deployed Data Preparation rules as inline rules with their code and
@@ -108,12 +122,16 @@ The users section is opt-in: it is only exported when it is named in --only.
   and versions (drafts included); the gate progress (opened steps, approvals) is left out of
   the gate configuration. Skipped when the tenant has no Deployment Manager
 
+What a section leaves out is listed on stderr.
+
 Review the manifest before applying it to other tenants.`,
 		Example: formatExamples(
 			example{"export", "Print a manifest of the current tenant"},
 			example{"export --output-file tenant.yaml", "Write the manifest of the current tenant to a file"},
 			example{"export --only tenantOptions,features", "Export only the tenant options and feature toggles"},
 			example{"export --only microservices,applications", "Export only the subscribed microservices and web applications"},
+			example{"export --only software,firmware", "Export only the software and firmware versions which link to an external url"},
+			example{"export --only configuration --configuration-content", "Export the configuration repository with the text of uploaded files"},
 			example{"export --only users", "Export only the users with their global and inventory roles (opt-in)"},
 		),
 		Args: cobra.NoArgs,
@@ -126,6 +144,7 @@ Review the manifest before applying it to other tenants.`,
 	flags.StringVar(&opts.output, "output-file", "", "Write the manifest to a file instead of stdout")
 	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to export (default: all except users, which is opt-in). Sections: "+strings.Join(ExportSections, ", "))
 	flags.BoolVar(&opts.allFeatures, "all-features", false, "Export all feature toggles, not only the ones set for the tenant")
+	flags.BoolVar(&opts.configurationContent, "configuration-content", false, "Download uploaded configuration files and write their text into the manifest (it can contain secrets)")
 	flags.BoolVar(&opts.force, "force", false, "Overwrite the --output-file file if it already exists")
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
@@ -163,6 +182,8 @@ func runExport(ctx context.Context, opts *exportOptions, stdout io.Writer) error
 		Client:      client,
 		Sections:    opts.only,
 		AllFeatures: opts.allFeatures,
+
+		ConfigurationContent: opts.configurationContent,
 	}
 	manifest, tenantID, err := exporter.Export(ctx)
 	if err != nil {
@@ -204,6 +225,12 @@ type Exporter struct {
 	// AllFeatures exports all feature toggles instead of only the ones set
 	// for the tenant
 	AllFeatures bool
+	// ConfigurationContent exports the text of uploaded configuration files
+	// as inline content
+	ConfigurationContent bool
+
+	// tenantHosts are the hosts which binaries of the tenant are linked with
+	tenantHosts []string
 
 	// groups are the device groups of the tenant, listed once per export
 	groups []deviceGroupNode
@@ -231,6 +258,11 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, string, error) {
 		return nil, "", fmt.Errorf("failed to get current tenant: %w", tenant.Err)
 	}
 	tenantID := tenant.Data.Name()
+	e.tenantHosts = []string{e.Client.BaseURL().Host, tenant.Data.DomainName()}
+	if _, parent, ok := strings.Cut(tenant.Data.DomainName(), "."); ok {
+		// Binaries are linked with the tenant ID, e.g. t123.example.com
+		e.tenantHosts = append(e.tenantHosts, tenantID+"."+parent)
+	}
 
 	manifest := &Manifest{}
 	steps := []struct {
@@ -250,9 +282,13 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, string, error) {
 			return
 		}},
 		{SectionSmartGroups, func() (err error) { manifest.SmartGroups, err = listSmartGroups(ctx, e.Client); return }},
+		{SectionGlobalRoles, func() (err error) { manifest.GlobalRoles, err = e.globalRoles(ctx); return }},
 		{SectionInventoryRoles, func() (err error) { manifest.InventoryRoles, err = e.inventoryRoles(ctx); return }},
 		{SectionUsers, func() (err error) { manifest.Users, err = e.users(ctx); return }},
 		{SectionLoginOptions, func() (err error) { manifest.LoginOptions, err = e.loginOptions(ctx); return }},
+		{SectionSoftware, func() (err error) { manifest.Software, err = e.software(ctx); return }},
+		{SectionFirmware, func() (err error) { manifest.Firmware, err = e.firmware(ctx); return }},
+		{SectionConfiguration, func() (err error) { manifest.Configuration, err = e.configuration(ctx); return }},
 		{SectionDigitalTwin, func() (err error) { manifest.DigitalTwin, err = e.digitalTwin(ctx); return }},
 		{SectionSmartFunctions, func() (err error) { manifest.SmartFunctions, err = e.smartFunctions(ctx); return }},
 		{SectionDeploymentManager, func() (err error) { manifest.DeploymentManager, err = exportDeploymentManager(ctx, e.Client); return }},
@@ -355,6 +391,31 @@ func (e *Exporter) inventoryRoles(ctx context.Context) ([]InventoryRoleSpec, err
 			permission.Type = wildcardToEmpty(permission.Type)
 			spec.Permissions = append(spec.Permissions, permission)
 		}
+		specs = append(specs, spec)
+	}
+	sort.SliceStable(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
+	return specs, nil
+}
+
+// globalRoles exports the global roles (user groups in the API) sorted by
+// name, with their permissions sorted
+func (e *Exporter) globalRoles(ctx context.Context) ([]GlobalRoleSpec, error) {
+	var specs []GlobalRoleSpec
+	result := e.Client.UserGroups.ListAll(ctx, usergroups.ListOptions{
+		PaginationOptions: pagination.PaginationOptions{PageSize: 2000},
+	})
+	for group, err := range result.Items() {
+		if err != nil {
+			return nil, err
+		}
+		spec := GlobalRoleSpec{Name: group.Name(), Description: group.Get("description").String()}
+		for _, ref := range group.Get("roles.references").Array() {
+			// The ID of a permission is its name
+			if name := cmp.Or(ref.Get("role.name").String(), ref.Get("role.id").String()); name != "" {
+				spec.Permissions.Items = append(spec.Permissions.Items, name)
+			}
+		}
+		sort.Strings(spec.Permissions.Items)
 		specs = append(specs, spec)
 	}
 	sort.SliceStable(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })

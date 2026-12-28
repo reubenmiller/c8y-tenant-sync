@@ -84,7 +84,7 @@ func TestValidateJSONUnknownField(t *testing.T) {
 	assert.Equal(t, "software", problem.Section)
 	assert.Equal(t, "field sourcee not found in type main.SoftwareSpec", problem.Message)
 	assert.Contains(t, problem.Hint, `did you mean "source"?`)
-	assert.Contains(t, problem.Hint, "Valid fields: name, url, namePrefix, type, typeMap, version, source")
+	assert.Contains(t, problem.Hint, "Valid fields: name, url, description, deviceType, namePrefix, type, typeMap, version, source")
 	assert.Equal(t, "c8y tenant-sync schema --section software -o text", problem.Schema)
 }
 

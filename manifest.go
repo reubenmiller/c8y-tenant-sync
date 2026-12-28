@@ -1359,8 +1359,9 @@ type ConfigurationSpec struct {
 	Filename string `yaml:"filename" json:"filename,omitempty" jsonschema:"description=Filename of the uploaded inline content (defaults to the name),example=mosquitto.conf"`
 
 	// Replace replaces the configuration item and re-uploads its file on
-	// every run (like --replace, but only for this entry)
-	Replace bool `yaml:"replace" json:"replace,omitempty" jsonschema:"description=Replace the configuration item and re-upload its file on every run (like --replace but only for this entry) so changed content is applied"`
+	// every run, also when the content is the same (like --replace, but only
+	// for this entry). Changed content is applied without it.
+	Replace bool `yaml:"replace" json:"replace,omitempty" jsonschema:"description=Replace the configuration item and re-upload its file on every run even when nothing changed (like --replace but only for this entry); not needed for changed content which is always applied"`
 
 	// Force is the former name of Replace, still read
 	Force bool `yaml:"force" json:"force,omitempty" jsonschema:"description=Deprecated: use replace (the same setting under its former name)"`

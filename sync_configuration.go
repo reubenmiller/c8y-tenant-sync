@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,19 +84,24 @@ func (s *Syncer) configurationCreateOptions(spec ConfigurationSpec, name string)
 	}
 }
 
-// upsertConfiguration creates the configuration item if it does not exist
-// (or replaces it with --replace or the entry's replace) and records the outcome
+// upsertConfiguration creates the configuration item if it does not exist,
+// replaces it when its file or url differs (or always, with --replace or the
+// entry's replace) and records the outcome
 func (s *Syncer) upsertConfiguration(ctx context.Context, spec ConfigurationSpec, item, detail string, createOpts configuration.CreateOptions) {
 	var result op.Result[jsonmodels.Configuration]
 	if s.Replace || spec.Replace || spec.Force {
 		result = s.Client.Repository.Configuration.UpsertByName(ctx, createOpts)
 	} else {
 		result = s.Client.Repository.Configuration.GetOrCreate(ctx, createOpts)
-		// An existing item is replaced when its binary source changed, e.g.
-		// github.linkOnly switched between linking and uploading
-		if result.Err == nil && existingFound(result.Meta) &&
-			binarySourceChanged(result.Data.URL(), createOpts.URL, createOpts.File.FilePath != "") {
-			result = s.Client.Repository.Configuration.UpsertByName(ctx, createOpts)
+		if result.Err == nil && existingFound(result.Meta) {
+			changed, err := s.configurationFileChanged(ctx, result.Data, createOpts)
+			if err != nil {
+				s.record(SectionConfiguration, item, ActionFailed, detail, err)
+				return
+			}
+			if changed {
+				result = s.Client.Repository.Configuration.UpsertByName(ctx, createOpts)
+			}
 		}
 	}
 	if result.Err != nil {
@@ -103,6 +109,34 @@ func (s *Syncer) upsertConfiguration(ctx context.Context, spec ConfigurationSpec
 		return
 	}
 	s.record(SectionConfiguration, item, actionFromResult(result.Status, result.Meta), detail, nil)
+}
+
+// configurationFileChanged reports whether an existing configuration item has
+// another url or file than the manifest: it links to another url, switches
+// between linking and uploading, or its uploaded file has other content. The
+// uploaded file itself is compared rather than a stored checksum, so changes
+// made outside of the tool are found too. A file which no longer exists, or
+// which another tenant serves, counts as changed.
+func (s *Syncer) configurationFileChanged(ctx context.Context, existing jsonmodels.Configuration, createOpts configuration.CreateOptions) (bool, error) {
+	uploading := createOpts.URL == "" && createOpts.File.FilePath != ""
+	if binarySourceChanged(existing.URL(), createOpts.URL, uploading) {
+		return true, nil
+	}
+	if !uploading {
+		return false, nil
+	}
+	// The platform writes the self link of the item with the same host as
+	// the url of its file, which is not always the host of the session
+	hosts := []string{s.Client.BaseURL().Host}
+	if self, err := url.Parse(existing.Self()); err == nil && self.Host != "" {
+		hosts = append(hosts, self.Host)
+	}
+	id, ok := tenantBinaryID(existing.URL(), hosts...)
+	if !ok {
+		return true, nil
+	}
+	same, err := storedFileMatches(ctx, s.Client, id, createOpts.File.FilePath)
+	return !same, err
 }
 
 // syncExplicitConfiguration syncs a configuration declared without a source:

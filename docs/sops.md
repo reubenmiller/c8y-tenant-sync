@@ -188,7 +188,6 @@ Inline configuration with secrets works the same way:
 configuration:
   - name: mosquitto
     configurationType: mosquitto.conf
-    replace: true
     content: |          # encrypted with encrypted_regex: ^(...|content)$
       listener 8883
       password_file /etc/mosquitto/passwd

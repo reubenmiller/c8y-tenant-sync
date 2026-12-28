@@ -174,7 +174,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
 | `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
-| `--replace` | | Replace existing version binaries, configuration files and application binaries, also when the version is unchanged |
+| `--replace` | | Replace existing version binaries, configuration files and application binaries, also when the version or content is unchanged |
 | `--force`, `-f` | | Do not prompt for confirmation (also `C8Y_SETTINGS_DEFAULTS_FORCE=true`); ignored with `--confirm`, see [Confirmation](#confirmation) |
 | `--confirm` | | Prompt for confirmation, also when the run changes only the current tenant (also `C8Y_SETTINGS_DEFAULTS_CONFIRM=true`) |
 | `--concurrency` | `5` | Concurrent software version uploads per target tenant (1–20); with `--workers`, the worst case is the product of both |
@@ -1033,7 +1033,6 @@ configuration:
     configurationType: mosquitto.conf
     deviceType: thin-edge.io
     filename: mosquitto.conf   # optional, defaults to the name
-    replace: true              # re-upload on every run, so content changes are applied
     content: |
       listener 1883
       allow_anonymous false
@@ -1046,7 +1045,14 @@ configuration:
 
 - Inline `content` is uploaded as a file called `filename` (defaults to the `name`). `${VAR}` references in the content are expanded, and the content can be [encrypted with SOPS](#secrets-with-sops) (e.g. `encrypted_regex: ^(content)$`), so configuration with secrets can be kept in git.
 - `url` and `content` are mutually exclusive. With neither, the configuration item is created without a url.
-- An existing configuration item is not changed when its content changes, since the uploaded file is not compared. Set `replace: true` on the entry to replace the item and re-upload its file on every run, so changes are applied (like `--replace`, but only for this entry). This also works for entries with a source. Such an entry is reported as `updated` on every run. The former name `force: true` is still read.
+- The file in the tenant is compared with the manifest on every run, for inline `content` and for entries with a source. The same content is reported as `unchanged`; other content is uploaded and reported as `updated`. The file is only downloaded for the comparison when its size matches.
+  - **A file which was changed by hand in the tenant is overwritten** when it differs from the manifest. To keep such changes, copy them into the manifest first (see `--configuration-content` in [Exporting the repositories](#exporting-the-repositories)).
+  - A file which no longer exists in the tenant is uploaded again. If the file can't be read for another reason, such as a missing permission, the entry fails and nothing is changed.
+  - The former file stays in the inventory of the tenant after an update.
+  - Only the content counts: a different `filename`, `description` or `deviceType` alone does not update an existing item.
+  - Declare each combination of name and `configurationType` once. Two entries for the same item with different content overwrite each other on every run.
+- An item with a `url` is updated when the `url` changes. The file behind the `url` is not compared.
+- `replace: true` replaces the item and uploads its file again on every run, also when nothing changed (like `--replace`, but only for this entry). It is not needed to apply changed content. It also works for entries with a source. Such an entry is reported as `updated` on every run. The former name `force: true` is still read.
 
 ### Additive and exact lists
 

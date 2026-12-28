@@ -47,10 +47,17 @@ func newFakeInventory(t *testing.T) *fakeInventory {
 		if match := fakeNameFilter.FindStringSubmatch(query); match != nil {
 			name = strings.ReplaceAll(match[1], "''", "'")
 		}
-		// Device groups, or smart groups when the query asks for them
+		// Device groups, or smart groups or dashboards when the query
+		// asks for them
 		marker := "c8y_IsDeviceGroup"
 		if strings.Contains(query, "has(c8y_IsDynamicGroup)") {
 			marker = "c8y_IsDynamicGroup"
+		}
+		if strings.Contains(query, "has(c8y_Dashboard)") {
+			marker = "c8y_Dashboard"
+		}
+		if strings.Contains(query, "has(c8y_Kpi)") {
+			marker = "c8y_Kpi"
 		}
 		inv.mu.Lock()
 		var items []map[string]any
@@ -149,6 +156,7 @@ func (inv *fakeInventory) add(id string, obj map[string]any) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"references": refs, "statistics": statistics})
 	})
+	inv.f.JSON("POST /inventory/managedObjects/"+id+"/childAdditions", http.StatusCreated, map[string]any{})
 	inv.f.Handle("GET /inventory/managedObjects/"+id+"/childDevices", func(w http.ResponseWriter, r *http.Request) {
 		inv.mu.Lock()
 		refs := []any{}

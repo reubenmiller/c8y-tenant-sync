@@ -110,7 +110,7 @@ A dry run records every write as `planned`.
 
 | Sections | In a dry run |
 |----------|--------------|
-| `alarmMapping`, `smartGroups`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments`, `deploymentManager` | Read the tenant and compare: report `unchanged` or `planned` |
+| `alarmMapping`, `smartGroups`, `dashboards` (experimental), `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments`, `deploymentManager` | Read the tenant and compare: report `unchanged` or `planned` |
 | All others, including `software`, `firmware`, `configuration`, `microservices`, `extensions`, `applications`, `tenantOptions`, `deviceGroups` | List the work they would do or check as `planned` without reading the tenant, on every dry run, also right after a successful apply |
 
 An apply compares more than a dry run. For `configuration`, it compares the uploaded file with inline `content` or the `source` file, and overwrites a file which differs, including one changed by hand in the tenant. A dry run does not show this, so tell the user before the apply. `replace: true` is not needed for changed content.

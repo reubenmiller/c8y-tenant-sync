@@ -434,6 +434,19 @@ func (m *Manifest) prefetchSources(only []string) (downloads, listings []Source)
 			}
 		}
 	}
+	if sectionEnabled(only, SectionDashboards) {
+		for _, spec := range m.Dashboards {
+			if spec.Absent() {
+				continue
+			}
+			if spec.Source != nil {
+				downloads = append(downloads, resolvedDashboardSource(*spec.Source))
+			}
+			for _, file := range spec.Files {
+				downloads = append(downloads, file.Source)
+			}
+		}
+	}
 	if sectionEnabled(only, SectionSmartFunctions) {
 		for _, spec := range m.SmartFunctions {
 			if !spec.IsInline() {

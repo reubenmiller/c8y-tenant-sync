@@ -94,7 +94,7 @@ Up to v0.15.0, `--fail-on-change` exited `1` when it detected changes. Pipelines
 
 ## What a dry run compares
 
-A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply.
+A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `dashboards`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply.
 
 So a dry run with `--fail-on-change` exits `2` for almost any manifest, and `2` means "the run would write or check at least one item", not "the tenant differs". The dry run also does not resolve target tenants: the results show the selection, such as `all child tenants`. The skill tells the agent to verify an apply through its own report, and to list the target tenants with a read-only command before it asks for approval.
 

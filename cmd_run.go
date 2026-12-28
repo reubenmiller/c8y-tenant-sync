@@ -729,11 +729,12 @@ func isKnownSection(name string) bool {
 
 // dryRunReadsTenant reports whether a dry run of the manifest reads the
 // tenant to compare it with the manifest: only the alarmMapping,
-// smartGroups, loginOptions, inventoryRoles, users, globalRoleAssignments
-// and deploymentManager sections do
+// smartGroups, dashboards, loginOptions, inventoryRoles, users,
+// globalRoleAssignments and deploymentManager sections do
 func dryRunReadsTenant(manifest *Manifest, only []string) bool {
 	return (!manifest.AlarmMapping.IsZero() && sectionEnabled(only, SectionAlarmMapping)) ||
 		(len(manifest.SmartGroups) > 0 && sectionEnabled(only, SectionSmartGroups)) ||
+		(len(manifest.Dashboards) > 0 && sectionEnabled(only, SectionDashboards)) ||
 		(manifest.LoginOptions != nil && sectionEnabled(only, SectionLoginOptions)) ||
 		(len(manifest.InventoryRoles) > 0 && sectionEnabled(only, SectionInventoryRoles)) ||
 		(len(manifest.Users) > 0 && sectionEnabled(only, SectionUsers)) ||

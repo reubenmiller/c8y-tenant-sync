@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/invopop/jsonschema"
 	"gopkg.in/yaml.v3"
 )
 
@@ -47,6 +48,9 @@ type Manifest struct {
 	// SmartGroups are dynamic groups whose devices are selected by an
 	// inventory query
 	SmartGroups []SmartGroupSpec `yaml:"smartGroups" json:"smartGroups,omitempty" jsonschema:"description=Smart groups (dynamic groups) to create/update or delete with state absent: groups whose devices are selected by an inventory query (matched by name; smart groups which are not listed are never changed and deleting a smart group never deletes devices)"`
+	// Dashboards are shown on every device of a type. The section is
+	// experimental (dashboardsExperimentalNote).
+	Dashboards  []DashboardSpec  `yaml:"dashboards" json:"dashboards,omitempty" jsonschema:"description=Device type dashboards (experimental: they are stored in an internal format of the UI which can change without notice) to create/update or delete with state absent: dashboards which the UI shows on every device of a type (matched by name and device type; dashboards which are not listed are never changed)"`
 	GlobalRoles []GlobalRoleSpec `yaml:"globalRoles" json:"globalRoles,omitempty" jsonschema:"description=Global roles (user groups in the API) to create/update with permissions assigned (permissions is a list (additive: permissions not listed are kept) or {mode: exact\\, items: [...]} to remove the others) or delete with state absent"`
 	// InventoryRoles are permission sets which users get on specific device
 	// groups through users[].inventoryRoles
@@ -817,6 +821,106 @@ func (t *SmartGroupTableSpec) columnsConfig() map[string]any {
 // Absent reports whether the smart group is to be deleted
 func (g SmartGroupSpec) Absent() bool {
 	return strings.TrimSpace(g.State) == SmartGroupStateAbsent
+}
+
+// Dashboard states
+const (
+	DashboardStatePresent = "present"
+	DashboardStateAbsent  = "absent"
+)
+
+// DashboardStates are the values of dashboards[].state
+var DashboardStates = []string{DashboardStatePresent, DashboardStateAbsent}
+
+// DashboardSpec ensures a device type dashboard (a dashboard which the UI
+// shows on every device of a type) exists, or (state: absent) that it does
+// not exist
+type DashboardSpec struct {
+	Name string `yaml:"name" json:"name" jsonschema:"description=Name of the dashboard; identifies the dashboard together with the device type,minLength=1,example=Overview"`
+
+	// DeviceType is the type of the devices which show the dashboard
+	DeviceType string `yaml:"deviceType" json:"deviceType" jsonschema:"description=The type of the devices which show the dashboard (the type property of the device),minLength=1,example=thin-edge.io"`
+
+	// State is present (the default) or absent
+	State string `yaml:"state" json:"state,omitempty" jsonschema:"description=present (default) creates or updates the dashboard; absent deletes the dashboard if it exists (an absent entry may keep its other fields: they are ignored),enum=present,enum=absent"`
+
+	// Applications are the keys of the applications which show the
+	// dashboard (c8y_AppliedToApplications)
+	Applications []string `yaml:"applications" json:"applications,omitempty" jsonschema:"description=Keys of the applications which show the dashboard; left alone when omitted (a new dashboard is then shown in all applications),example=cockpit-application-key,example=devicemanagement-application-key"`
+
+	// GlobalRoles are the names of the global roles whose users see the
+	// dashboard (globalRolesIds in the content)
+	GlobalRoles []string `yaml:"globalRoles" json:"globalRoles,omitempty" jsonschema:"description=Names of the global roles whose users see the dashboard; left alone when omitted (a new dashboard is then shown to all users),example=operators"`
+
+	// Dashboard is the content of the c8y_Dashboard fragment
+	Dashboard DashboardContent `yaml:"dashboard" json:"dashboard,omitempty" jsonschema:"description=The settings and widgets of the dashboard as the UI stores them (the c8y_Dashboard fragment; copy them from an export). Each setting is replaced as a whole when it differs and left alone when omitted. The widgets (children) are one setting: a widget which is not listed is removed"`
+
+	// Source loads the content from a file instead
+	Source *Source `yaml:"source" json:"source,omitempty" jsonschema:"description=Load the dashboard from one JSON or YAML file instead of declaring it inline\\, such as the file the UI exports (environment variables are not expanded in the file)"`
+
+	// Files are uploaded for the widgets which show a file
+	Files []DashboardFileSpec `yaml:"files" json:"files,omitempty" jsonschema:"description=Files to upload for the widgets which show one (image and Markdown widgets). A file is only uploaded when it differs from the one in the tenant"`
+}
+
+// DashboardFileSpec is the file of an image or Markdown widget
+type DashboardFileSpec struct {
+	Widget string `yaml:"widget" json:"widget" jsonschema:"description=Title of the widget which shows the file (or its key in children when the title is not unique),minLength=1,example=Logo"`
+	Source Source `yaml:"source" json:"source" jsonschema:"description=The file to upload (must select one file)"`
+}
+
+// DashboardContent is the content of the c8y_Dashboard fragment. Its keys are
+// always strings, so widget keys need no quotes in the manifest.
+type DashboardContent map[string]any
+
+// UnmarshalYAML reads every key as a string, as written (0123 stays 0123)
+func (c *DashboardContent) UnmarshalYAML(node *yaml.Node) error {
+	stringYAMLKeys(node, map[*yaml.Node]bool{})
+	var content map[string]any
+	if err := node.Decode(&content); err != nil {
+		return err
+	}
+	*c = content
+	return nil
+}
+
+// JSONSchema describes the content as any object
+func (DashboardContent) JSONSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{Type: "object"}
+}
+
+// stringYAMLKeys changes the type of the keys of all mappings to string
+func stringYAMLKeys(node *yaml.Node, seen map[*yaml.Node]bool) {
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	stringYAMLKeys(node.Alias, seen)
+	for i, child := range node.Content {
+		isKey := node.Kind == yaml.MappingNode && i%2 == 0
+		if isKey && child.Kind == yaml.ScalarNode && child.ShortTag() != "!!merge" {
+			child.Tag = "!!str"
+			continue
+		}
+		stringYAMLKeys(child, seen)
+	}
+}
+
+// Absent reports whether the dashboard is to be deleted
+func (d DashboardSpec) Absent() bool {
+	return strings.TrimSpace(d.State) == DashboardStateAbsent
+}
+
+// Label names the dashboard in results and messages
+func (d DashboardSpec) Label() string {
+	return dashboardLabel(d.Name, d.DeviceType)
+}
+
+// Key identifies the dashboard: the name and device type
+func (d DashboardSpec) Key() string {
+	if d.Name == "" {
+		return ""
+	}
+	return d.Name + "\x00" + d.DeviceType
 }
 
 // Global role states
@@ -1883,6 +1987,75 @@ func validateSmartGroups(groups []SmartGroupSpec) []string {
 	return errs
 }
 
+// validateDashboards checks the dashboards section
+func validateDashboards(dashboards []DashboardSpec) []string {
+	var errs []string
+	keys := make(map[string]bool, len(dashboards))
+	for i, dashboard := range dashboards {
+		label := fmt.Sprintf("dashboards[%d]", i)
+		errs = append(errs, validateDashboard(label, dashboard)...)
+		if key := dashboard.Key(); key != "" {
+			if keys[key] {
+				errs = append(errs, fmt.Sprintf("%s: duplicate dashboard %q for the device type %q", label, dashboard.Name, dashboard.DeviceType))
+			}
+			keys[key] = true
+		}
+	}
+	return errs
+}
+
+// validateDashboard checks a single dashboard. The content of an entry with
+// state absent is ignored.
+func validateDashboard(label string, dashboard DashboardSpec) []string {
+	var errs []string
+	for _, field := range []struct{ name, value string }{
+		{"name", dashboard.Name}, {"deviceType", dashboard.DeviceType},
+	} {
+		switch trimmed := strings.TrimSpace(field.value); {
+		case trimmed == "":
+			errs = append(errs, fmt.Sprintf("%s: %s is required", label, field.name))
+		case trimmed != field.value:
+			errs = append(errs, fmt.Sprintf("%s: %s %q must not start or end with spaces", label, field.name, field.value))
+		}
+	}
+	if dashboard.State != "" && !slices.Contains(DashboardStates, dashboard.State) {
+		errs = append(errs, fmt.Sprintf("%s: unknown state %q: supported values are %s", label, dashboard.State, strings.Join(DashboardStates, ", ")))
+	}
+	if dashboard.Absent() {
+		return errs
+	}
+	if slices.ContainsFunc(dashboard.Applications, func(key string) bool { return strings.TrimSpace(key) == "" }) {
+		errs = append(errs, label+".applications: an application key must not be empty")
+	}
+	if slices.ContainsFunc(dashboard.GlobalRoles, func(name string) bool { return strings.TrimSpace(name) == "" }) {
+		errs = append(errs, label+".globalRoles: a name must not be empty")
+	}
+	for i, file := range dashboard.Files {
+		if strings.TrimSpace(file.Widget) == "" {
+			errs = append(errs, fmt.Sprintf("%s.files[%d]: widget is required", label, i))
+		}
+		if err := file.Source.Validate(); err != nil {
+			errs = append(errs, fmt.Sprintf("%s.files[%d]: %v", label, i, err))
+		}
+	}
+	switch {
+	case dashboard.Source != nil && dashboard.Dashboard != nil:
+		errs = append(errs, label+": dashboard and source are mutually exclusive")
+	case dashboard.Source != nil:
+		if err := dashboard.Source.Validate(); err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", label, err))
+		}
+	case dashboard.Dashboard == nil:
+		errs = append(errs, label+": requires dashboard (the content) or source (a file with the content)")
+	default:
+		_, _, contentErrs := declaredDashboard(dashboard, dashboard.Dashboard)
+		for _, err := range contentErrs {
+			errs = append(errs, label+"."+err)
+		}
+	}
+	return errs
+}
+
 // absentDeviceGroups returns the paths ("Europe/Plant Berlin") and the names
 // of the device groups with state absent
 func absentDeviceGroups(groups []DeviceGroupSpec) (paths, names map[string]bool) {
@@ -2246,6 +2419,7 @@ func (m *Manifest) Validate() error {
 	errs = append(errs, validateDeviceGroups("deviceGroups", m.DeviceGroups, false)...)
 	absentGroupPaths, absentGroupNames := absentDeviceGroups(m.DeviceGroups)
 	errs = append(errs, validateSmartGroups(m.SmartGroups)...)
+	errs = append(errs, validateDashboards(m.Dashboards)...)
 	groupNames := make(map[string]bool, len(m.GlobalRoles))
 	absentGlobalRoles := map[string]bool{}
 	for i, group := range m.GlobalRoles {

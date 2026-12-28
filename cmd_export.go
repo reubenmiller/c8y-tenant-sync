@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -42,6 +43,7 @@ var ExportSections = []string{
 	SectionInventoryRoles,
 	SectionUsers,
 	SectionLoginOptions,
+	SectionDashboards,
 	SectionSoftware,
 	SectionFirmware,
 	SectionConfiguration,
@@ -69,9 +71,11 @@ type exportOptions struct {
 	allFeatures bool
 	// configurationContent writes uploaded configuration files inline
 	configurationContent bool
-	force                bool
-	verbose              bool
-	debug                bool
+	// dashboardFiles is the directory for the files of dashboard widgets
+	dashboardFiles string
+	force          bool
+	verbose        bool
+	debug          bool
 }
 
 func newExportCmd() *cobra.Command {
@@ -82,7 +86,7 @@ func newExportCmd() *cobra.Command {
 		Long: `Read the tenant of the active go-c8y-cli session and write a manifest which describes it.
 
 Exported sections: ` + strings.Join(defaultExportSections(), ", ") + `.
-The users section is opt-in: it is only exported when it is named in --only.
+The users and dashboards sections are opt-in: they are only exported when they are named in --only.
 
 - tenantOptions: all options except credentials (credentials.* keys are never exported)
   and the alarm mapping (exported in the alarmMapping section)
@@ -109,6 +113,11 @@ The users section is opt-in: it is only exported when it is named in --only.
 - loginOptions: the preferred login mode, the basic restrictions, the OAI-Secure session
   and the SSO login option (its client secret is never exported: it is replaced by a
   clientSecretFrom reference to the SSO_CLIENT_SECRET environment variable)
+- dashboards (opt-in and experimental, only with --only dashboards): the device type dashboards
+  with their settings and widgets. The manifest has no IDs of the tenant: global roles and
+  data point library entries are exported by name. Uploaded images and Markdown files are only
+  exported with --dashboard-files, and their widgets are left out otherwise. Other dashboards
+  (of a single device or group) and reports are not exported
 - software, firmware: the versions which link to an external url or have no url, one entry
   per version. Versions with a file uploaded to Cumulocity are not exported, since the file
   would be missing in the manifest: add them with a source
@@ -132,6 +141,7 @@ Review the manifest before applying it to other tenants.`,
 			example{"export --only microservices,applications", "Export only the subscribed microservices and web applications"},
 			example{"export --only software,firmware", "Export only the software and firmware versions which link to an external url"},
 			example{"export --only configuration --configuration-content", "Export the configuration repository with the text of uploaded files"},
+			example{"export --only dashboards --dashboard-files dashboards --output-file dashboards.yaml", "Export the device type dashboards with their images (opt-in, experimental)"},
 			example{"export --only users", "Export only the users with their global and inventory roles (opt-in)"},
 		),
 		Args: cobra.NoArgs,
@@ -142,10 +152,11 @@ Review the manifest before applying it to other tenants.`,
 
 	flags := cmd.Flags()
 	flags.StringVar(&opts.output, "output-file", "", "Write the manifest to a file instead of stdout")
-	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to export (default: all except users, which is opt-in). Sections: "+strings.Join(ExportSections, ", "))
+	flags.StringSliceVar(&opts.only, "only", nil, "Comma-separated list of sections to export (default: all except the opt-in ones, users and dashboards). Sections: "+strings.Join(ExportSections, ", "))
 	flags.BoolVar(&opts.allFeatures, "all-features", false, "Export all feature toggles, not only the ones set for the tenant")
 	flags.BoolVar(&opts.configurationContent, "configuration-content", false, "Download uploaded configuration files and write their text into the manifest (it can contain secrets)")
-	flags.BoolVar(&opts.force, "force", false, "Overwrite the --output-file file if it already exists")
+	flags.StringVar(&opts.dashboardFiles, "dashboard-files", "", "Directory to write the uploaded images and Markdown files of dashboard widgets to (experimental)")
+	flags.BoolVar(&opts.force, "force", false, "Overwrite the --output-file file, and files in --dashboard-files, if they already exist")
 	flags.BoolVar(&opts.verbose, "verbose", false, "Enable detailed logging")
 	flags.BoolVar(&opts.debug, "debug", false, "Enable debug mode (verbose logging + HTTP debug)")
 
@@ -184,6 +195,9 @@ func runExport(ctx context.Context, opts *exportOptions, stdout io.Writer) error
 		AllFeatures: opts.allFeatures,
 
 		ConfigurationContent: opts.configurationContent,
+		DashboardFiles:       opts.dashboardFiles,
+		ManifestDir:          filepath.Dir(opts.output),
+		Force:                opts.force,
 	}
 	manifest, tenantID, err := exporter.Export(ctx)
 	if err != nil {
@@ -228,6 +242,13 @@ type Exporter struct {
 	// ConfigurationContent exports the text of uploaded configuration files
 	// as inline content
 	ConfigurationContent bool
+	// DashboardFiles is the directory the uploaded files of dashboard widgets
+	// are written to (empty: the widgets are left out). The manifest refers
+	// to them relative to ManifestDir.
+	DashboardFiles string
+	ManifestDir    string
+	// Force overwrites existing files in DashboardFiles
+	Force bool
 
 	// tenantHosts are the hosts which binaries of the tenant are linked with
 	tenantHosts []string
@@ -286,6 +307,7 @@ func (e *Exporter) Export(ctx context.Context) (*Manifest, string, error) {
 		{SectionInventoryRoles, func() (err error) { manifest.InventoryRoles, err = e.inventoryRoles(ctx); return }},
 		{SectionUsers, func() (err error) { manifest.Users, err = e.users(ctx); return }},
 		{SectionLoginOptions, func() (err error) { manifest.LoginOptions, err = e.loginOptions(ctx); return }},
+		{SectionDashboards, func() (err error) { manifest.Dashboards, err = e.dashboards(ctx); return }},
 		{SectionSoftware, func() (err error) { manifest.Software, err = e.software(ctx); return }},
 		{SectionFirmware, func() (err error) { manifest.Firmware, err = e.firmware(ctx); return }},
 		{SectionConfiguration, func() (err error) { manifest.Configuration, err = e.configuration(ctx); return }},
@@ -558,7 +580,7 @@ func pruneYAMLNode(node *yaml.Node) {
 // keepEmptyValuesUnder are keys whose values are data compared with the
 // tenant (JSON schemas, custom fragments, expected test output), where an
 // empty object or list is meaningful and must be kept
-var keepEmptyValuesUnder = []string{"jsonSchema", "fragments", "expectedOutput"}
+var keepEmptyValuesUnder = []string{"jsonSchema", "fragments", "expectedOutput", "dashboard"}
 
 func pruneYAMLNodeKeep(node *yaml.Node, keepEmpty bool) {
 	node.Style = 0

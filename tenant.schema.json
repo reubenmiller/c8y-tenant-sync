@@ -491,6 +491,101 @@
         "configurationType"
       ]
     },
+    "DashboardContent": {
+      "type": "object"
+    },
+    "DashboardFileSpec": {
+      "properties": {
+        "widget": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Title of the widget which shows the file (or its key in children when the title is not unique)",
+          "examples": [
+            "Logo"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "The file to upload (must select one file)"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "widget",
+        "source"
+      ]
+    },
+    "DashboardSpec": {
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Name of the dashboard; identifies the dashboard together with the device type",
+          "examples": [
+            "Overview"
+          ]
+        },
+        "deviceType": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The type of the devices which show the dashboard (the type property of the device)",
+          "examples": [
+            "thin-edge.io"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "present",
+            "absent"
+          ],
+          "description": "present (default) creates or updates the dashboard; absent deletes the dashboard if it exists (an absent entry may keep its other fields: they are ignored)"
+        },
+        "applications": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "cockpit-application-key",
+              "devicemanagement-application-key"
+            ]
+          },
+          "type": "array",
+          "description": "Keys of the applications which show the dashboard; left alone when omitted (a new dashboard is then shown in all applications)"
+        },
+        "globalRoles": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "operators"
+            ]
+          },
+          "type": "array",
+          "description": "Names of the global roles whose users see the dashboard; left alone when omitted (a new dashboard is then shown to all users)"
+        },
+        "dashboard": {
+          "$ref": "#/$defs/DashboardContent",
+          "description": "The settings and widgets of the dashboard as the UI stores them (the c8y_Dashboard fragment; copy them from an export). Each setting is replaced as a whole when it differs and left alone when omitted. The widgets (children) are one setting: a widget which is not listed is removed"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "description": "Load the dashboard from one JSON or YAML file instead of declaring it inline, such as the file the UI exports (environment variables are not expanded in the file)"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DashboardFileSpec"
+          },
+          "type": "array",
+          "description": "Files to upload for the widgets which show one (image and Markdown widgets). A file is only uploaded when it differs from the one in the tenant"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "name",
+        "deviceType"
+      ]
+    },
     "DeploymentManagerSpec": {
       "properties": {
         "deployments": {
@@ -3509,6 +3604,13 @@
       },
       "type": "array",
       "description": "Smart groups (dynamic groups) to create/update or delete with state absent: groups whose devices are selected by an inventory query (matched by name; smart groups which are not listed are never changed and deleting a smart group never deletes devices)"
+    },
+    "dashboards": {
+      "items": {
+        "$ref": "#/$defs/DashboardSpec"
+      },
+      "type": "array",
+      "description": "Device type dashboards (experimental: they are stored in an internal format of the UI which can change without notice) to create/update or delete with state absent: dashboards which the UI shows on every device of a type (matched by name and device type; dashboards which are not listed are never changed)"
     },
     "globalRoles": {
       "items": {

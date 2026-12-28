@@ -47,6 +47,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 📜 **Trusted certificates**: upload device CA certificates (PEM/DER) into the trust store (matched by fingerprint, with name/status/auto-registration updated when they differ), plus certificate revocation lists from CSV files, and enabling or disabling the tenant's Cumulocity CA
 - 🗂️ **Device groups**: create the same tree of device groups (regions, sites, production lines, customers) in every tenant, with descriptions and custom fragments
 - 🔍 **Smart groups**: create smart groups whose devices are selected by an inventory query, with their device list table, visibility and custom fragments
+- 📊 **Dashboards** (experimental): create device type dashboards from the file the UI exports, or from an exported manifest
 - 👥 **Users & global roles**: create global roles with permissions, create users and give them global roles, additively or as the exact set; skip SSO users until their first login and delete offboarded users; add or remove global roles on every user matching a rule (for example "every admin is also an auditor") without naming them
 - 🚪 **Login options**: choose the preferred login mode (OAI-Secure, basic or single sign-on) and configure basic restrictions, OAI-Secure sessions and SSO generated from a provider's OpenID Connect discovery URL, with safeguards against locking anyone out
 - 🏭 **Inventory roles**: define inventory roles (permissions on alarms, operations, measurements, ...) and give users these roles on specific device groups, for least-privilege access per site; opt in per user to make the listed roles their exact inventory access
@@ -173,7 +174,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--manifest` | `tenant.yaml` | Path or http(s) URL of the manifest file, or `-` for stdin; usually given as a positional argument instead (`run tenant.yaml`), see [Remote manifests](#remote-manifests) and [Manifest from stdin](#manifest-from-stdin) |
 | `--allow-remote-commands` | | Run the hooks and commands of manifests fetched from a URL |
 | `--dry` | | Preview changes without applying them |
-| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
+| `--only` | *(all)* | Comma-separated sections to apply: `tenants`, `tenantOptions`, `alarmMapping`, `features`, `retentionRules`, `certificateAuthority`, `trustedCertificates`, `certificateRevocationLists`, `microservices`, `extensions`, `applications`, `deviceGroups`, `smartGroups`, `globalRoles`, `inventoryRoles`, `users`, `globalRoleAssignments`, `loginOptions`, `dashboards`, `software`, `firmware`, `configuration`, `smartrestTemplates`, `digitalTwin`, `smartFunctions`, `deviceProfiles`, `deploymentManager`, `commands` |
 | `--replace` | | Replace existing version binaries, configuration files and application binaries, also when the version or content is unchanged |
 | `--force`, `-f` | | Do not prompt for confirmation (also `C8Y_SETTINGS_DEFAULTS_FORCE=true`); ignored with `--confirm`, see [Confirmation](#confirmation) |
 | `--confirm` | | Prompt for confirmation, also when the run changes only the current tenant (also `C8Y_SETTINGS_DEFAULTS_CONFIRM=true`) |
@@ -309,7 +310,7 @@ The Markdown report has a heading with the status, the run details, a table of c
 
 #### What a dry run compares
 
-A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply. A dry run does not resolve [target tenants](#target-tenants) either: the results show the selection, such as `all child tenants`.
+A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `dashboards`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply. A dry run does not resolve [target tenants](#target-tenants) either: the results show the selection, such as `all child tenants`.
 
 In GitHub Actions the step summary is written automatically. Upload the JSON report as an artifact, also when the sync fails:
 
@@ -440,6 +441,7 @@ c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 | `inventoryRoles` | All inventory roles with their permissions (the inventory roles of users are exported in the opt-in `users` section) |
 | `users` | **Opt-in**: only exported with `--only users`, never in a plain export. See [Exporting users](#exporting-users) |
 | `loginOptions` | The preferred login mode, the basic authentication restrictions, the OAI-Secure session, and the SSO login option as the discovery URL of its issuer with the client ID, scopes and claim and access mappings (group and application IDs as names). The client secret is never exported: it is replaced by `clientSecretFrom: {env: SSO_CLIENT_SECRET}`. The export notes on stderr when the discovery URL derived from the issuer does not work (some providers, such as Azure AD v1, serve it elsewhere), leaves out an SSO option without issuer, and leaves out `preferred: sso` when there are no access mapping rules (which `validate` requires). A mapped group or application which cannot be read fails the export |
+| `dashboards` | **Opt-in** and **experimental**: only exported with `--only dashboards`. The device type dashboards with their settings, widgets, applications and global roles, without the IDs of the tenant. Widgets with an uploaded image or Markdown file are only exported with `--dashboard-files`. What can't be exported is listed on stderr. Other dashboards and reports are not exported. See [Dashboards](#dashboards-experimental) |
 | `software`, `firmware` | The versions which link to an external URL or have an empty URL, as [explicit entries](#explicit-entries). Versions with an uploaded file are not exported, see [Exporting the repositories](#exporting-the-repositories) |
 | `configuration` | The configuration items which link to an external URL or have no URL. Uploaded text files are exported with `--configuration-content` |
 | `digitalTwin` | The tenant's own property and asset definitions. Library definitions and definitions shared from the enterprise tenant are not exported, and neither are fields the server generates (such as `$schema`) or maintains (such as `lastUpdated`). Other custom fields, such as an asset definition's `icon`, are exported as `fragments` |
@@ -449,10 +451,11 @@ c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 | Flag | Description |
 |------|-------------|
 | `--output-file` | Write the manifest to a file instead of stdout |
-| `--only` | Comma-separated sections to export (default: all of the above except `users`, which is opt-in). |
+| `--only` | Comma-separated sections to export (default: all of the above except `users` and `dashboards`, which are opt-in). |
 | `--all-features` | Export all feature toggles, not only the ones set for the tenant |
 | `--configuration-content` | Download the uploaded files of the configuration repository and write their text into the manifest |
-| `--force` | Overwrite the output file |
+| `--dashboard-files` | Directory to write the uploaded images and Markdown files of dashboard widgets to (experimental) |
+| `--force` | Overwrite the output file and the files in `--dashboard-files` |
 
 `$` in exported values is written as `$$`, so values are not expanded as environment variables when the manifest is loaded. This includes smart function code: a JavaScript template literal such as `${data.name}` appears as `$${data.name}` in the manifest and is deployed unchanged.
 
@@ -1775,6 +1778,85 @@ smartGroups:
 - A dry run (`--dry`) reads the smart groups and reports `create`, the fields to update, `delete` or `unchanged` for each entry. Without a session it lists `ensure smart group` and `delete if it exists`.
 - Smart groups are synced after the device groups.
 
+### Dashboards (experimental)
+
+> The `dashboards` section is **experimental**. Cumulocity has no public interface for dashboards, so the section reads and writes the format which the UI uses internally. A new version of the UI can change this format without notice, and the section can break or change with it. Test a dashboard in one tenant before you apply it to others.
+
+The `dashboards` section creates device type dashboards: dashboards which the UI shows on every device of a type. Build a dashboard once in the UI, export it, and apply it to other tenants. The manifest needs no IDs of a tenant.
+
+```yaml
+dashboards:
+  - name: Overview
+    deviceType: thin-edge.io
+    applications:              # optional: only show it in these applications
+      - cockpit-application-key
+    globalRoles:               # optional: only show it to users with one of these roles
+      - operators
+    source:                    # the file which the UI exports
+      path: ./dashboards/overview.json
+    files:                     # optional: the files of image and Markdown widgets
+      - widget: Logo           # the title of the widget
+        source:
+          path: ./dashboards/logo.png
+  - name: Alarms
+    deviceType: thin-edge.io
+    dashboard:                 # or the content inline, as `export` writes it
+      icon: bell
+      columns: 24
+      children:
+        1:                     # any key which is unique in the dashboard
+          componentId: Recent Alarms
+          title: Recent alarms
+          _x: 0
+          _y: 0
+          _width: 24
+          _height: 6
+          config:
+            device: {}         # the device being viewed
+  - name: Old overview
+    deviceType: thin-edge.io
+    state: absent
+```
+
+```
+  ✚ [dashboards] Overview [thin-edge.io] (created)
+  ↻ [dashboards] Alarms [thin-edge.io] (updated): updated widgets
+  − [dashboards] Old overview [thin-edge.io] (deleted)
+```
+
+> **A run overwrites changes made in the UI** to the settings and widgets which the manifest declares. Preview them with `--dry`. If the dashboard has a version history in the UI, the run adds a version by `tenant-sync` to it, so you can restore the overwritten version there.
+
+To copy the dashboards of a tenant with their images, export them to a file:
+
+```sh
+c8y tenant-sync export --only dashboards --dashboard-files dashboards --output-file dashboards.yaml
+```
+
+IDs differ between tenants, so the manifest uses names and files instead. Each run looks up the IDs in the tenant:
+
+| In the UI | In the manifest |
+|-----------|-----------------|
+| The device of a widget (`device`, `__target`) | `{}`. The UI replaces it with the device being viewed. A widget which needs a device must have the key, and any device in it is ignored |
+| The image or Markdown file of a widget | `files`: the title of the widget (or its key, if several widgets have the title) and the `source` of the file. A run only uploads the file when it differs from the one in the tenant |
+| The global roles which see the dashboard (`globalRolesIds`) | `globalRoles`: their names. The entry fails if the tenant does not have a role |
+| The data point library entry of a data point (`__template`) | The label of the entry. If the tenant has no such entry, the data point works with its own settings, and the result says that it is not linked |
+
+- A dashboard is identified by its **name and device type**. Dashboards which are not listed are never changed. If several dashboards match, the item fails with their IDs.
+- The content is what the UI stores in the `c8y_Dashboard` fragment. Set it in one of two ways:
+  - `source`: one JSON or YAML file, such as the file the UI exports, from any [source](#sources). A managed object with a `c8y_Dashboard` fragment works too. Environment variables are not expanded in the file. If the file has the IDs of global roles or uploaded files, name them with `globalRoles` and `files`.
+  - `dashboard`: inline. As everywhere in a manifest, write `$` as `$$`.
+- `name` and `deviceType` of the entry replace the ones in the content, so one file can be used for several device types.
+- Each setting (`icon`, `priority`, `classes`, ...) is compared and replaced as a whole, and an omitted one is left alone. The widgets (`children`) are one setting: a widget which is not in the manifest is removed, except one with an uploaded file, because an export can leave it out.
+- `columns` belongs to the widgets. Set `columns: 24` for a dashboard you write by hand: without it, the UI reads the positions and widths as 12 columns, like it does for old dashboards.
+- `applications` lists the keys of the applications which show the dashboard, for example `cockpit-application-key` and `devicemanagement-application-key`.
+- An omitted `applications` or `globalRoles` is left alone, and a new dashboard is shown in all applications and to all users. To show a limited dashboard to all users again, set `globalRolesIds: all` in the content.
+- **Widgets of [UI extensions](#ui-extensions)** need that extension in the application. They can store IDs which tenant-sync does not know, such as a chosen asset. These are written unchanged. The export lists the values which look like an ID, so check them before you apply the dashboard to another tenant.
+- Old SCADA widgets, which store a list of fixed devices, can't be declared.
+- `state: absent` deletes the dashboard if it exists, but not its uploaded files. An absent entry may keep its other fields; they are ignored.
+- A file which a new one replaces stays in the tenant, since old versions of the dashboard use it.
+- A dry run (`--dry`) reads the dashboards and reports `create`, the settings to update, `delete` or `unchanged`. A file from a remote source is not downloaded, so it is not compared.
+- Dashboards are synced after the global roles. Dashboards of a single device or group, reports and the home dashboard are not supported.
+
 ### Users and global roles
 
 The manifest names roles as the Cumulocity UI does. The `globalRoles` section creates *global roles* (user groups in the Cumulocity API), which apply to the whole tenant, and assigns permissions to them; the `users` section creates users (or deletes users marked `state: absent`, see below) and gives them global roles with `users[].globalRoles`. Both are idempotent and **additive by default**: permissions and global roles already present in the tenant but absent from the manifest are kept, so built-in global roles (`admins`, `business`, ...) can be extended and manually managed assignments survive a sync. To manage a list completely, give it `mode: exact`, see [Exact permissions and global roles](#exact-permissions-and-global-roles).
@@ -2089,7 +2171,7 @@ A real run reports the same details. Without an active session, and for tenants 
 
 ### Removing what a manifest created
 
-The `users`, `inventoryRoles`, `globalRoles`, `deviceGroups`, `smartGroups` and `alarmMapping` sections accept `state: absent`, so the objects an applied manifest created can be removed with a manifest as well. Change each entry to its name and `state: absent`:
+The `users`, `inventoryRoles`, `globalRoles`, `deviceGroups`, `smartGroups`, `dashboards` and `alarmMapping` sections accept `state: absent`, so the objects an applied manifest created can be removed with a manifest as well. Change each entry to its name and `state: absent`:
 
 ```yaml
 users:
@@ -2117,7 +2199,7 @@ Steps 2 to 4 run after the `users` section, and after `globalRoleAssignments` wh
 
 Only empty device groups are deleted, so devices assigned to a group must be moved or deleted first.
 
-Smart groups and alarm mappings with `state: absent` are deleted in their own section, since nothing else in the manifest depends on them.
+Smart groups, dashboards and alarm mappings with `state: absent` are deleted in their own section, since nothing else in the manifest depends on them.
 
 ### Login options
 

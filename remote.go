@@ -221,6 +221,17 @@ func (m *Manifest) forEachSource(fn func(label string, source *Source)) {
 			fn(fmt.Sprintf("smartFunctions[%d].codeFile", i), &Source{Path: file})
 		}
 	}
+	for i := range m.Dashboards {
+		if m.Dashboards[i].Absent() {
+			continue
+		}
+		if m.Dashboards[i].Source != nil {
+			fn(fmt.Sprintf("dashboards[%d]", i), m.Dashboards[i].Source)
+		}
+		for j := range m.Dashboards[i].Files {
+			fn(fmt.Sprintf("dashboards[%d].files[%d]", i, j), &m.Dashboards[i].Files[j].Source)
+		}
+	}
 	if m.DigitalTwin != nil {
 		sections := []struct {
 			name string

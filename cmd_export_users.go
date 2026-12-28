@@ -14,8 +14,9 @@ import (
 )
 
 // optInExportSections are only exported when they are named in --only: the
-// users section contains personal data (user names and email addresses)
-var optInExportSections = []string{SectionUsers}
+// users section contains personal data (user names and email addresses), and
+// the dashboards section is experimental
+var optInExportSections = []string{SectionUsers, SectionDashboards}
 
 // serviceUserPrefix is the user name prefix of the service users Cumulocity
 // creates for microservices. They are not exported.

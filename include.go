@@ -607,6 +607,12 @@ func (m *Manifest) rebase(dir, rootDir string) {
 			m.SmartFunctions[i].CodeFile = code.Path
 		}
 	}
+	for i := range m.Dashboards {
+		rebasePath(m.Dashboards[i].Source)
+		for j := range m.Dashboards[i].Files {
+			rebasePath(&m.Dashboards[i].Files[j].Source)
+		}
+	}
 	if m.DigitalTwin != nil {
 		for _, defs := range [][]DigitalTwinDefinitionSpec{m.DigitalTwin.PropertyDefinitions, m.DigitalTwin.AssetDefinitions} {
 			for i := range defs {
@@ -693,6 +699,7 @@ func mergeManifests(base, over *Manifest) *Manifest {
 	out.Applications = mergeByKey(base.Applications, over.Applications, func(a ApplicationSpec) string { return a.Name })
 	out.DeviceGroups = mergeByKey(base.DeviceGroups, over.DeviceGroups, func(g DeviceGroupSpec) string { return g.Name })
 	out.SmartGroups = mergeByKey(base.SmartGroups, over.SmartGroups, func(g SmartGroupSpec) string { return g.Name })
+	out.Dashboards = mergeByKey(base.Dashboards, over.Dashboards, DashboardSpec.Key)
 	out.GlobalRoles = mergeByKey(base.GlobalRoles, over.GlobalRoles, func(g GlobalRoleSpec) string { return g.Name })
 	out.InventoryRoles = mergeByKey(base.InventoryRoles, over.InventoryRoles, func(r InventoryRoleSpec) string { return r.Name })
 	out.Users = mergeByKey(base.Users, over.Users, func(u UserSpec) string { return u.Username })

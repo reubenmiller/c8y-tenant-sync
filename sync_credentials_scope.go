@@ -36,6 +36,7 @@ var sectionDeclared = map[string]func(m *Manifest) bool{
 	},
 	SectionDeviceGroups:          func(m *Manifest) bool { return len(m.DeviceGroups) > 0 },
 	SectionSmartGroups:           func(m *Manifest) bool { return len(m.SmartGroups) > 0 },
+	SectionDashboards:            func(m *Manifest) bool { return len(m.Dashboards) > 0 },
 	SectionGlobalRoles:           func(m *Manifest) bool { return len(m.GlobalRoles) > 0 },
 	SectionInventoryRoles:        func(m *Manifest) bool { return len(m.InventoryRoles) > 0 },
 	SectionUsers:                 func(m *Manifest) bool { return len(m.Users) > 0 },

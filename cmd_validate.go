@@ -228,6 +228,7 @@ func manifestSectionCounts(manifest *Manifest) []sectionCount {
 		{SectionUsers, len(manifest.Users)},
 		{SectionGlobalRoleAssignments, len(manifest.GlobalRoleAssignments)},
 		{SectionLoginOptions, loginCount},
+		{SectionDashboards, len(manifest.Dashboards)},
 		{SectionSoftware, len(manifest.Software)},
 		{SectionFirmware, len(manifest.Firmware)},
 		{SectionConfiguration, len(manifest.Configuration)},
@@ -314,6 +315,37 @@ func checkManifestSources(manifest *Manifest, manifestPath string, result *valid
 					check(SectionDigitalTwin+"."+key.name, i, resolvedDigitalTwinSource(*entry.Source))
 				}
 			}
+		}
+	}
+	for i, spec := range manifest.Dashboards {
+		if spec.Absent() {
+			continue
+		}
+		oneFile := func(label string, source Source, read func(path string) error) {
+			files, err := resolver.Resolve(source)
+			if err == nil {
+				err = checkDashboardFiles(files)
+			}
+			if err == nil && files[0].Path != "" {
+				if _, statErr := os.Stat(files[0].Path); statErr == nil {
+					err = read(files[0].Path)
+				}
+			}
+			if err != nil {
+				result.Sources = append(result.Sources, sourceCheck{Path: label, Error: err.Error()})
+				return
+			}
+			result.Sources = append(result.Sources, sourceCheck{Path: label, OK: true, Files: len(files)})
+		}
+		label := fmt.Sprintf("%s[%d]", SectionDashboards, i)
+		if spec.Source != nil {
+			oneFile(label, resolvedDashboardSource(*spec.Source), func(path string) error {
+				_, _, err := loadDashboardFile(spec, path)
+				return err
+			})
+		}
+		for j, file := range spec.Files {
+			oneFile(fmt.Sprintf("%s.files[%d]", label, j), file.Source, func(string) error { return nil })
 		}
 	}
 	for i, spec := range manifest.SmartFunctions {

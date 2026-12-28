@@ -318,6 +318,37 @@ smartGroups:
   - name: Old devices
     state: absent
 
+# Create device type dashboards, which the UI shows on every device of a type.
+# Experimental: dashboards are stored in an internal format of the UI, which
+# can change without notice.
+# A dashboard is identified by its name and device type. The content is
+# declared inline or in a file which the UI exports (source). A run overwrites
+# changes made in the UI to the declared settings and widgets. Dashboards
+# which are not listed are never changed; state: absent deletes a dashboard.
+dashboards:
+  - name: Alarms
+    deviceType: thin-edge.io
+    applications: # optional: only show it in these applications
+      - cockpit-application-key
+    globalRoles: # optional: only show it to users with one of these roles
+      - operators
+    dashboard:
+      icon: bell
+      columns: 24
+      children:
+        1:
+          componentId: Recent Alarms
+          title: Recent alarms
+          _x: 0
+          _y: 0
+          _width: 24
+          _height: 6
+          config:
+            device: {} # the device being viewed
+  - name: Old overview
+    deviceType: thin-edge.io
+    state: absent
+
 # Create global roles (user groups in the Cumulocity API) with permissions
 # assigned. A plain permissions list is additive: permissions already on a
 # global role but absent from the manifest are kept, so built-in global roles

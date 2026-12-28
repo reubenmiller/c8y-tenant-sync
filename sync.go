@@ -56,6 +56,7 @@ const (
 	SectionUsers                  = "users"
 	SectionGlobalRoleAssignments  = "globalRoleAssignments"
 	SectionLoginOptions           = "loginOptions"
+	SectionDashboards             = "dashboards"
 	SectionSoftware               = "software"
 	SectionFirmware               = "firmware"
 	SectionConfiguration          = "configuration"
@@ -81,7 +82,9 @@ const (
 // users so roles and permissions can later be assigned on groups created in
 // the same run. Smart groups follow the device groups; they are flat and
 // can not be given inventory roles, so they are deleted in their own section
-// (not after the users). UI extensions are uploaded before the web applications so
+// (not after the users). Dashboards follow the applications, whose UI
+// extensions can add widgets, and the global roles, which can limit who sees
+// a dashboard. UI extensions are uploaded before the web applications so
 // the applications can install extensions uploaded in the same run.
 //
 // Child tenants come first: the section runs once with the base credentials,
@@ -107,6 +110,7 @@ var SectionOrder = []string{
 	SectionUsers,
 	SectionGlobalRoleAssignments,
 	SectionLoginOptions,
+	SectionDashboards,
 	SectionSoftware,
 	SectionFirmware,
 	SectionConfiguration,
@@ -160,7 +164,7 @@ type Syncer struct {
 	Secrets *SecretStore
 
 	// DryRunReader is a client for read-only lookups in dry-run mode (nil
-	// without a session). The alarmMapping, smartGroups, loginOptions,
+	// without a session). The alarmMapping, smartGroups, dashboards, loginOptions,
 	// inventoryRoles and users sections use it to compare the manifest with
 	// the tenant; it never writes.
 	DryRunReader *api.Client
@@ -706,6 +710,8 @@ func (s *Syncer) applyTarget(ctx, baseCtx context.Context, manifest *Manifest, o
 			err = s.SyncGlobalRoleAssignments(ctx, manifest.GlobalRoleAssignments, manifest.GlobalRoles, manifest.Users)
 		case SectionLoginOptions:
 			err = s.SyncLoginOptions(ctx, manifest.LoginOptions)
+		case SectionDashboards:
+			err = s.SyncDashboards(ctx, manifest.Dashboards, manifest.GlobalRoles)
 		case SectionSoftware:
 			err = s.SyncSoftware(ctx, manifest.Software)
 		case SectionFirmware:

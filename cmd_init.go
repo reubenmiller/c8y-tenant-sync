@@ -112,6 +112,12 @@ software:
 #   - name: Linux devices
 #     query: "has(c8y_IsLinux) and name eq 'rpi*'"
 
+# dashboards: # experimental
+#   - name: Overview
+#     deviceType: thin-edge.io
+#     source:
+#       path: ./dashboards/overview.json # exported from the UI
+
 # globalRoles:
 #   - name: operators
 #     permissions: [ROLE_INVENTORY_READ, ROLE_ALARM_READ]

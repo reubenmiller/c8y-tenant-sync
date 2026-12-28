@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -210,14 +211,62 @@ func (r blockingReader) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
+// Ctrl+C at the prompt reads like a run which was not confirmed, also when
+// earlier jobs were confirmed, and still matches the context error
 func TestPrompterCancelled(t *testing.T) {
-	reader := blockingReader{done: make(chan struct{})}
-	defer close(reader.done)
+	for name, answers := range map[string]string{"first job": "", "after a confirmed job": "y\n"} {
+		t.Run(name, func(t *testing.T) {
+			terminal := blockingReader{done: make(chan struct{})}
+			defer close(terminal.done)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// Cancelled once the question which is not answered is shown
+			questions := strings.Count(answers, "\n") + 1
+			out := writerFunc(func(p []byte) (int, error) {
+				if strings.Contains(string(p), fmt.Sprintf("Confirm (job: %d)", questions)) {
+					cancel()
+				}
+				return len(p), nil
+			})
+			p := &prompter{in: io.MultiReader(strings.NewReader(answers), terminal), out: out, mode: confirmAlways}
+			_, err := p.Confirm(ctx, confirmRequest{Manifest: "tenant.yaml", Targets: childTargets(2)})
+			assert.EqualError(t, err, "the run was not confirmed, so nothing was changed")
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.ErrorIs(t, err, errNotConfirmed)
+			assert.Equal(t, exitError, exitCode(err))
+
+			var report bytes.Buffer
+			require.NoError(t, writeEarlyFailureReport(&report, ReportFormatJSON, nil, "tenant.yaml", time.Now(), false, err))
+			assert.Contains(t, report.String(), `"error": "the run was not confirmed, so nothing was changed"`)
+		})
+	}
+}
+
+// writerFunc is a writer which calls the function
+type writerFunc func(p []byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// A run which is interrupted after it was confirmed does not claim that
+// nothing was changed
+func TestCancelledAfterConfirmation(t *testing.T) {
+	f := newFakeC8y(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{"name": "t1", "domainName": "t1.example.com"})
+	f.JSON("GET /tenant/tenants/t2", http.StatusOK, map[string]any{"id": "t2", "domain": "t2.example.com"})
+	s := newFakeSyncer(t, f)
+	s.Targets = &TargetsSpec{Tenants: []string{"t1", "t2"}, Workers: intPtr(2)}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	p := &prompter{in: reader, out: io.Discard, mode: confirmAlways}
-	_, err := p.Confirm(ctx, confirmRequest{Manifest: "tenant.yaml", Targets: childTargets(1)})
+	defer cancel()
+	p := &prompter{in: strings.NewReader("a\n"), out: io.Discard, mode: confirmAuto}
+	s.Confirm = func(ctx context.Context, req confirmRequest) (confirmation, error) {
+		defer cancel()
+		return p.Confirm(ctx, req)
+	}
+	manifest := &Manifest{Commands: []CommandGroupSpec{{Name: "first", Actions: []string{"echo a"}}}}
+	err := s.ApplyWithRetries(ctx, manifest, []string{SectionCommands})
 	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, errNotConfirmed)
+	assert.NotContains(t, err.Error(), "nothing was changed")
 }
 
 func TestConfirmRunBeforeAnythingIsChanged(t *testing.T) {

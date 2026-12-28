@@ -72,6 +72,15 @@ func detectConfirmMode(in confirmInput) (confirmMode, error) {
 // errNotConfirmed is returned when the user confirms no part of the run
 var errNotConfirmed = errors.New("the run was not confirmed, so nothing was changed")
 
+// promptCancelledError is returned when the run is cancelled (Ctrl+C) while
+// it waits for an answer. It reads like errNotConfirmed, since nothing was
+// changed yet, and still matches the context error which caused it.
+type promptCancelledError struct{ cause error }
+
+func (e *promptCancelledError) Error() string { return errNotConfirmed.Error() }
+
+func (e *promptCancelledError) Unwrap() []error { return []error{errNotConfirmed, e.cause} }
+
 // confirmRequest describes what a run is about to change
 type confirmRequest struct {
 	// Manifest is the display name of the manifest
@@ -177,8 +186,8 @@ type prompter struct {
 
 // Confirm asks about each part (job) of the run: the tenants section, then
 // each target. All questions are asked before anything is changed. It
-// returns what to leave out, errNotConfirmed when no job is confirmed, and
-// the context error when the run is cancelled (Ctrl+C) while it waits.
+// returns what to leave out, errNotConfirmed when no job is confirmed, and a
+// promptCancelledError when the run is cancelled (Ctrl+C) while it waits.
 func (p *prompter) Confirm(ctx context.Context, req confirmRequest) (confirmation, error) {
 	result := confirmation{}
 	if p == nil || p.mode == confirmNever {
@@ -262,7 +271,7 @@ func (p *prompter) ask(ctx context.Context, in *bufio.Reader, id int, question s
 		select {
 		case <-ctx.Done():
 			fmt.Fprintln(p.out)
-			return 0, ctx.Err()
+			return 0, &promptCancelledError{cause: ctx.Err()}
 		case got := <-read:
 			if got.err != nil && strings.TrimSpace(got.line) == "" {
 				fmt.Fprintln(p.out)

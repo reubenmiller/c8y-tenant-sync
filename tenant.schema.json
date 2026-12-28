@@ -2683,6 +2683,14 @@
           "type": "string",
           "description": "Binary url of an explicit entry (optional; without it the version has an empty url e.g. for packages which devices install from their package repositories)"
         },
+        "description": {
+          "type": "string",
+          "description": "Description of the software item of an explicit entry; without it a new item gets a generated description and an existing one keeps its own"
+        },
+        "deviceType": {
+          "type": "string",
+          "description": "Restrict the software of an explicit entry to a device type (c8y_Filter.type); part of the identity of the software item together with name and type"
+        },
         "namePrefix": {
           "type": "string",
           "description": "Prefix added to every parsed software name"

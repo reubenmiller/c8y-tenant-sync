@@ -193,7 +193,7 @@ func TestSchemaSectionPath(t *testing.T) {
 	_, err := runSchemaCmd(t, "--section", "software.nope")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unknown field "nope" in software`)
-	assert.Contains(t, err.Error(), "name, url, namePrefix")
+	assert.Contains(t, err.Error(), "name, url, description, deviceType, namePrefix")
 	assert.Contains(t, err.Error(), "source")
 
 	_, err = runSchemaCmd(t, "--section", "nope")

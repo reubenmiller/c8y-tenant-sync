@@ -1265,6 +1265,15 @@ type SoftwareSpec struct {
 	// from their own package repositories)
 	URL string `yaml:"url" json:"url,omitempty" jsonschema:"description=Binary url of an explicit entry (optional; without it the version has an empty url e.g. for packages which devices install from their package repositories)"`
 
+	// Description is the description of the software item of an explicit
+	// entry
+	Description string `yaml:"description" json:"description,omitempty" jsonschema:"description=Description of the software item of an explicit entry; without it a new item gets a generated description and an existing one keeps its own"`
+
+	// DeviceType restricts the software of an explicit entry to a device
+	// type (c8y_Filter.type). Together with the name and type it identifies
+	// the software item.
+	DeviceType string `yaml:"deviceType" json:"deviceType,omitempty" jsonschema:"description=Restrict the software of an explicit entry to a device type (c8y_Filter.type); part of the identity of the software item together with name and type"`
+
 	// NamePrefix is added to every parsed software name
 	NamePrefix string `yaml:"namePrefix" json:"namePrefix,omitempty" jsonschema:"description=Prefix added to every parsed software name"`
 
@@ -2419,6 +2428,9 @@ func (m *Manifest) Validate() error {
 		}
 		if sw.URL != "" {
 			errs = append(errs, fmt.Sprintf("software[%d]: url requires name (for a source, use source.url)", i))
+		}
+		if sw.Description != "" || sw.DeviceType != "" {
+			errs = append(errs, fmt.Sprintf("software[%d]: description and deviceType require name (an explicit entry)", i))
 		}
 		if err := sw.Source.Validate(); err != nil {
 			errs = append(errs, fmt.Sprintf("software[%d]: %v", i, err))

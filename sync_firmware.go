@@ -94,25 +94,24 @@ func (s *Syncer) syncFirmwareItem(ctx context.Context, spec FirmwareSpec, name s
 		return
 	}
 
-	description := spec.Description
-	if description == "" {
-		description = fmt.Sprintf("Firmware: %s", name)
-	}
-
 	// The deviceType is expanded per artifact; the firmware item carries the
 	// one from the first artifact of the group (placeholder templates should
 	// only use {name} so all versions of an item agree)
 	deviceType := infos[0].DeviceType
 
 	// The c8y_TenantSync fragment is an annotation: written alongside real
-	// changes, but never a reason to update by itself
+	// changes, but never a reason to update by itself. So is the generated
+	// description used without one in the manifest, so an existing item keeps
+	// its own description unless its device type changes.
+	annotations := []model.Fragment{model.Frag(SyncToolFragment, syncMeta())}
+	if spec.Description == "" {
+		annotations = append(annotations, model.Frag("description", fmt.Sprintf("Firmware: %s", name)))
+	}
 	itemResult := s.Client.Repository.Firmware.Items.UpsertByName(ctx, firmwareitems.CreateOptions{
 		Name:        name,
-		Description: description,
+		Description: spec.Description,
 		DeviceType:  deviceType,
-		Annotations: []model.Fragment{
-			model.Frag(SyncToolFragment, syncMeta()),
-		},
+		Annotations: annotations,
 	})
 	if itemResult.Err != nil {
 		s.record(SectionFirmware, name, ActionFailed, "ensure firmware item", itemResult.Err)

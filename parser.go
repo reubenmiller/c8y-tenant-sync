@@ -18,7 +18,8 @@ type SoftwareInfo struct {
 	Name         string
 	Version      string
 	SoftwareType string
-	Architecture string            // e.g., "arm64", "amd64", "aarch64", "x86_64"
+	Architecture string            // e.g., "arm64", "amd64", "aarch64", "x86_64"; the device type filter of explicit entries
+	Description  string            // description of the software item (explicit entries only)
 	ExternalURL  string            // when set, the version references this URL instead of uploading a binary
 	Metadata     map[string]string // Additional metadata like release, epoch, etc.
 }

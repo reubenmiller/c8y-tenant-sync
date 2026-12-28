@@ -25,6 +25,8 @@ func (s *Syncer) SyncSoftware(ctx context.Context, specs []SoftwareSpec) error {
 				Name:         spec.Name,
 				Version:      spec.Version,
 				SoftwareType: spec.Type,
+				Architecture: spec.DeviceType,
+				Description:  spec.Description,
 				ExternalURL:  spec.URL,
 			}})
 			continue
@@ -110,7 +112,7 @@ func (s *Syncer) syncSoftwareGroup(ctx context.Context, infos []*SoftwareInfo) {
 			continue
 		}
 
-		id, action, err := s.ensureSoftwareItem(ctx, name, arch, softwareType)
+		id, action, err := s.ensureSoftwareItem(ctx, name, arch, softwareType, group[0].Description)
 		if err != nil {
 			s.record(SectionSoftware, item, ActionFailed, "ensure software item", err)
 			continue
@@ -189,8 +191,10 @@ func softwareItemLabel(name, arch, softwareType string) string {
 // ensureSoftwareItem creates the software item for a (name, arch, type) group
 // if it does not exist, and updates it only when the desired state differs.
 // The c8y_TenantSync fragment is passed as an annotation: written alongside
-// real changes, but never a reason to update by itself.
-func (s *Syncer) ensureSoftwareItem(ctx context.Context, name, arch, softwareType string) (string, Action, error) {
+// real changes, but never a reason to update by itself. So is the generated
+// description used without one in the manifest, so an existing item keeps its
+// own description.
+func (s *Syncer) ensureSoftwareItem(ctx context.Context, name, arch, softwareType, description string) (string, Action, error) {
 	archAgnostic := arch == "" || arch == "all" || arch == "noarch" || arch == "any"
 
 	query := fmt.Sprintf("name eq '%s' and softwareType eq '%s'", name, softwareType)
@@ -198,23 +202,25 @@ func (s *Syncer) ensureSoftwareItem(ctx context.Context, name, arch, softwareTyp
 		query += fmt.Sprintf(" and c8y_Filter.type eq '%s'", arch)
 	}
 
-	description := fmt.Sprintf("Software package: %s", name)
-	if arch != "" {
-		description = fmt.Sprintf("Software package: %s (Architecture: %s)", name, arch)
-	}
-
 	body := map[string]any{
 		"name":         name,
 		"type":         "c8y_Software",
 		"softwareType": softwareType,
-		"description":  description,
+	}
+	annotations := []model.Fragment{model.Frag(SyncToolFragment, syncMeta())}
+	switch {
+	case description != "":
+		body["description"] = description
+	case arch != "":
+		annotations = append(annotations, model.Frag("description", fmt.Sprintf("Software package: %s (Architecture: %s)", name, arch)))
+	default:
+		annotations = append(annotations, model.Frag("description", fmt.Sprintf("Software package: %s", name)))
 	}
 	if !archAgnostic {
 		body["c8y_Filter"] = map[string]string{"type": arch}
 	}
 
-	result := s.Client.Repository.Software.Items.UpsertWith(ctx, query, body,
-		model.Frag(SyncToolFragment, syncMeta()))
+	result := s.Client.Repository.Software.Items.UpsertWith(ctx, query, body, annotations...)
 	if result.Err != nil {
 		return "", ActionFailed, result.Err
 	}

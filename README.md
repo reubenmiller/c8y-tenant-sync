@@ -63,7 +63,7 @@ Because every operation is idempotent (get-or-create / upsert), the same manifes
 - 🔑 **Secret references**: `valueFrom`, `passwordFrom` and `tokenFrom` take secrets from environment variables or generated values, as readable fields which sops leaves unencrypted
 - 🎲 **Generated values**: `${generate:NAME}` creates random values (e.g. initial passwords), stores them in a secrets file (sops encrypted when possible) and masks them in all output
 - 🔒 **SOPS**: manifests encrypted with [SOPS](https://github.com/getsops/sops) (age, PGP, cloud KMS, Vault) are decrypted automatically
-- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, inventory roles, login options, Digital Twin Manager definitions, smart functions and Deployment Manager deployments)
+- 📤 **Export**: create a manifest from an existing tenant (tenant options, alarm mapping, feature toggles, retention rules, the Cumulocity CA, subscribed microservices, the device group tree, smart groups, global roles, inventory roles, login options, software, firmware, configuration, Digital Twin Manager definitions, smart functions and Deployment Manager deployments)
 
 ## Installation
 
@@ -435,18 +435,22 @@ c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 | `applications` | Web applications the tenant is subscribed to but does not own, such as the built-in Cockpit and Device Management applications |
 | `deviceGroups` | The tree of device groups with name and description. Other fragments and the devices in the groups are not exported. A group with several parent groups is exported below one of them |
 | `smartGroups` | The smart groups with name, description and query, sorted by name. The `table` settings are only exported when they differ from the UI default: `columns` when the table has columns and `pageSize` when it is not 20. The hidden helper groups which the UI creates, for example for bulk operations (`c8y_IsDynamicGroup.invisible`), are not exported. Export fails with the IDs if several visible smart groups have the same name |
+| `globalRoles` | All global roles, including the built-in ones, with their description and permissions |
 | `inventoryRoles` | All inventory roles with their permissions (the inventory roles of users are exported in the opt-in `users` section) |
 | `users` | **Opt-in**: only exported with `--only users`, never in a plain export. See [Exporting users](#exporting-users) |
 | `loginOptions` | The preferred login mode, the basic authentication restrictions, the OAI-Secure session, and the SSO login option as the discovery URL of its issuer with the client ID, scopes and claim and access mappings (group and application IDs as names). The client secret is never exported: it is replaced by `clientSecretFrom: {env: SSO_CLIENT_SECRET}`. The export notes on stderr when the discovery URL derived from the issuer does not work (some providers, such as Azure AD v1, serve it elsewhere), leaves out an SSO option without issuer, and leaves out `preferred: sso` when there are no access mapping rules (which `validate` requires). A mapped group or application which cannot be read fails the export |
+| `software`, `firmware` | The versions which link to an external URL or have an empty URL, as [explicit entries](#explicit-entries). Versions with an uploaded file are not exported, see [Exporting the repositories](#exporting-the-repositories) |
+| `configuration` | The configuration items which link to an external URL or have no URL. Uploaded text files are exported with `--configuration-content` |
 | `digitalTwin` | The tenant's own property and asset definitions. Library definitions and definitions shared from the enterprise tenant are not exported, and neither are fields the server generates (such as `$schema`) or maintains (such as `lastUpdated`). Other custom fields, such as an asset definition's `icon`, are exported as `fragments` |
 | `smartFunctions` | The deployed Data Preparation rules as [inline rules](#inline-rules), with their code and tests. Drafts and the AI chat history are not exported |
 | `deploymentManager` | **Private preview.** The deployments with their settings, `activeVersion` and versions (drafts included), in the order the versions were created. The gate progress (opened steps, approvals) is left out of the gate configuration. Skipped with a note on stderr when the tenant has no Deployment Manager |
 
 | Flag | Description |
 |------|-------------|
-| `-o`, `--output` | Write the manifest to a file instead of stdout |
+| `--output-file` | Write the manifest to a file instead of stdout |
 | `--only` | Comma-separated sections to export (default: all of the above except `users`, which is opt-in). |
 | `--all-features` | Export all feature toggles, not only the ones set for the tenant |
+| `--configuration-content` | Download the uploaded files of the configuration repository and write their text into the manifest |
 | `--force` | Overwrite the output file |
 
 `$` in exported values is written as `$$`, so values are not expanded as environment variables when the manifest is loaded. This includes smart function code: a JavaScript template literal such as `${data.name}` appears as `$${data.name}` in the manifest and is deployed unchanged.
@@ -454,6 +458,23 @@ c8y tenant-sync run tenant.yaml --dry   # nothing to change on the same tenant
 A tenant without the Digital Twin Manager or Data Preparation skips that section with a note, so a full export also works there.
 
 Review the manifest before applying it to other tenants: tenant options can contain values which only apply to the exported tenant.
+
+#### Exporting the repositories
+
+Every software and firmware version becomes one explicit entry. Applying the export to the same tenant changes nothing.
+
+What the manifest can't describe is left out. The export lists it on stderr, with one line per reason and the names of the first items:
+
+```
+⚠ software: 12 not exported (the file is uploaded to Cumulocity; add the version with a source): my-agent [apt] 1.0.0, my-agent [apt] 1.1.0, ...
+```
+
+- **Uploaded software and firmware**: the manifest would not have the file, so another tenant would get versions which devices can't install. Add these versions with a [source](#sources).
+- **Uploaded configuration files**: with `--configuration-content`, text files (UTF-8, up to 256 KiB) are exported as inline `content`. Such files can contain passwords, so review the manifest, and [encrypt it with SOPS](#secrets-with-sops) if needed, before you commit it.
+- **Items a run could not find again**: software without a `softwareType`, and items with the same name as an earlier one. Software counts as the same when the name, type and device type match, and configuration when the name and type match.
+- **Everything else**: items without versions, firmware patches, and URLs which are not absolute.
+
+A tenant with many versions gives a long manifest. Use `--only` to leave the repositories out.
 
 #### Exporting users
 
@@ -961,7 +982,7 @@ Instead of a `source`, a software, firmware or configuration entry can declare a
 
 #### Software
 
-A software entry with `name` declares one software version with its `version`, an optional `type` (softwareType) and an optional `url`:
+A software entry with `name` declares one software version with its `version`, and optionally `type` (softwareType), `url`, `description` and `deviceType`:
 
 ```yaml
 software:
@@ -980,6 +1001,9 @@ software:
 
 - `version` is required and used as-is, so `latest` is a version called `latest` (for example meaning "install the latest version from the package repository").
 - Without `url`, the version is created with an empty url and nothing is uploaded.
+- `description` is the description of the software item. Without it, a new item gets a generated description, and an existing item keeps its own.
+- `deviceType` restricts the software to a device type. Items with the same name and type but different device types are separate items.
+- `description` and `deviceType` only apply to explicit entries.
 - `name` and `source` are mutually exclusive, and `namePrefix` and `typeMap` only apply to entries with a source.
 
 #### Firmware
@@ -995,6 +1019,7 @@ firmware:
 ```
 
 - Without `url`, the version is created with an empty url and nothing is uploaded.
+- Without `description`, a new firmware item gets a generated description. An existing item keeps its own, unless the run changes its `deviceType`.
 - `versionPattern` only applies to entries with a source.
 
 #### Configuration

@@ -2463,20 +2463,28 @@ c8y tenant-sync run tenant.yaml --all-children --workers 4 --noProgress
 
 #### Confirmation
 
-A run which changes other tenants than the one of the session (targets, or child tenants created by the `tenants` section) asks once before it changes anything, like the go-c8y-cli commands do. The tenants are resolved first, so the prompt names them:
+A run which changes other tenants than the one of the session (targets, or child tenants created by the `tenants` section) asks before it changes anything, with the same prompt as the go-c8y-cli commands. Each tenant is one job, and the `tenants` section is a job of its own, asked first. When there is more than one job, an overview of the whole run is shown once above the first question:
 
 ```text
-? Confirm (tenant-sync)
 Apply tenant.yaml to 12 tenants on https://parent.example.com
   t100  parent.example.com  (current tenant)
   t101  customer-a.example.com
   t102  customer-b.example.com
   … and 9 more (--verbose lists all)
 Sections: all
-[y] Yes  [n] No  (default is "n"): 
+? Confirm (job: 1)
+Apply tenant.yaml on host parent.example.com (tenant t100)
+[y] Yes  [a] Yes to All  [n] No  [l] No to All (y) 
 ```
 
-Only `y` or `yes` goes ahead. Any other answer, or Ctrl+C, stops the run before anything is changed.
+| Answer | Result |
+|--------|--------|
+| `y`, `yes` or Enter | Apply this job, and ask about the next one |
+| `a` | Apply this job and all remaining ones |
+| `n`, `no` | Skip this job, and ask about the next one |
+| `l` | Skip this job and all remaining ones; the jobs confirmed before are still applied |
+
+All questions are asked before the first change. Any other answer is asked again. Tenants which the `tenants` section still has to create have no job of their own: the question of the `tenants` job names those the targets select, and confirming it creates them and applies the manifest to them. Declining it leaves them out. When no job is confirmed, or on Ctrl+C, the run stops with exit code `1` and nothing is changed. Skipped tenants are not part of the report.
 
 The prompt is only shown when it can be answered. It is skipped when:
 

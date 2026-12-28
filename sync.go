@@ -173,10 +173,15 @@ type Syncer struct {
 	Targets *TargetsSpec
 
 	// Confirm asks the user to confirm the run once its targets are known,
-	// before anything is changed (nil: no confirmation). The targets are
-	// empty when only the tenants section runs; childTenants is the number
-	// of child tenants the tenants section creates or updates first.
-	Confirm func(ctx context.Context, targets []Target, childTenants int) error
+	// before anything is changed (nil: no confirmation). The request holds
+	// the targets and the child tenants of the run. It returns the parts to
+	// leave out.
+	Confirm func(ctx context.Context, req confirmRequest) (confirmation, error)
+	// confirmation holds the parts of the run the user declined
+	confirmation confirmation
+	// declinedDomains are targets which don't exist, since the user declined
+	// the tenants section which creates them
+	declinedDomains []string
 	// confirmedTargets are the targets resolved for the confirmation, used
 	// by the first attempt instead of resolving them again (nil otherwise)
 	confirmedTargets []Target
@@ -464,17 +469,23 @@ func (s *Syncer) Apply(ctx context.Context, manifest *Manifest, only []string) (
 	} else if s.confirmedTargets != nil {
 		targets, s.confirmedTargets = s.confirmedTargets, nil
 	} else {
-		targets, err = s.resolveTargets(ctx, spec)
+		targets, err = s.resolveTargets(ctx, spec, s.declinedDomains...)
 		if err != nil {
 			return err
 		}
 	}
+
+	targets = s.confirmation.selectTargets(targets)
 
 	// Labels name the tenants whenever the full run covers other tenants,
 	// also on a retry of only some of them
 	s.multiTarget = len(targets) > 1 || (len(targets) == 1 && !targets[0].Current)
 	targets = s.retry.selectTargets(targets)
 	s.attempt.targetsResolved(targets)
+	if len(targets) == 0 && len(s.confirmation.skipTargets) > 0 {
+		// Only the tenants section was confirmed
+		return nil
+	}
 
 	// Every source of the sections to apply is resolved once, up front:
 	// the targets then find them in the cache, and a source which can't

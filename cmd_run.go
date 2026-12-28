@@ -456,14 +456,11 @@ func runSync(opts *runOptions, args []string) (err error) {
 		for i, path := range manifestPaths {
 			names[i] = manifestDisplayName(path)
 		}
-		syncer.Confirm = func(ctx context.Context, targets []Target, childTenants int) error {
-			return prompt.Confirm(ctx, confirmRequest{
-				Manifest:     strings.Join(names, " + "),
-				Host:         secrets.Host,
-				Targets:      targets,
-				ChildTenants: childTenants,
-				Sections:     onlySections,
-			})
+		syncer.Confirm = func(ctx context.Context, req confirmRequest) (confirmation, error) {
+			req.Manifest = strings.Join(names, " + ")
+			req.Host = secrets.Host
+			req.Sections = onlySections
+			return prompt.Confirm(ctx, req)
 		}
 	}
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,6 +61,10 @@ type RunReport struct {
 	// sections, in the order the targets started
 	Sections []ReportSectionTiming `json:"sections,omitempty"`
 	Targets  []ReportTargetTiming  `json:"targets,omitempty"`
+
+	// continued is set when Error holds the errors of the targets of a run
+	// with --on-error continue, which was not aborted by them
+	continued bool
 }
 
 // ReportTargetTiming is the elapsed time of a target and of its sections,
@@ -259,6 +264,7 @@ func BuildRunReport(results []ChangeResult, redactor *Redactor, manifest, host s
 	}
 	if runErr != nil {
 		report.Error = redact(runErr.Error())
+		report.continued = errors.As(runErr, new(*targetErrors))
 	}
 
 	failed := runErr != nil
@@ -363,7 +369,11 @@ func (r *RunReport) Markdown() string {
 	b.WriteString("\n")
 
 	if r.Error != "" {
-		fmt.Fprintf(&b, "> **Run aborted:** %s\n\n", mdCell(r.Error))
+		title := "Run aborted"
+		if r.continued {
+			title = "Run failed"
+		}
+		fmt.Fprintf(&b, "> **%s:** %s\n\n", title, mdCell(r.Error))
 	}
 
 	b.WriteString("| Action | Count |\n|---|---:|\n")

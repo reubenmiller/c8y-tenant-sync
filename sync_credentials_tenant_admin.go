@@ -25,17 +25,25 @@ var (
 // password (adminPass, an env reference or a generated value stored in the
 // secrets file). This works without a placeholder microservice or session
 // files, e.g. from a CI runner, as long as the secrets file is kept between
-// runs.
+// runs. With ContinueOnError, a target whose login fails gets the error as its
+// credentialsErr instead.
 func (s *Syncer) resolveTenantAdminCredentials(ctx context.Context, targets []Target) error {
 	var errs []string
 	for i := range targets {
 		target := &targets[i]
-		if target.Current || target.Auth != nil {
+		if !target.needsCredentials() {
 			continue
 		}
 		auth, created, err := s.tenantAdminAuth(*target)
 		if err == nil {
 			err = s.checkTenantAdminLogin(ctx, auth, created)
+		}
+		if err != nil && s.ContinueOnError {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			target.credentialsErr = fmt.Errorf("tenantAdmin credentials: %w", err)
+			continue
 		}
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %s", target.Label(), err))

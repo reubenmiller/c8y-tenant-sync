@@ -33,6 +33,17 @@ type Target struct {
 	// Auth carries the tenant-specific credentials. Nil means the base
 	// client credentials are used (only valid for the current tenant).
 	Auth *authentication.AuthOptions
+
+	// credentialsErr is why the target has no credentials, when the run
+	// continues with the other targets (--on-error continue). The target is not
+	// applied and fails with this error.
+	credentialsErr error
+}
+
+// needsCredentials reports whether credentials still have to be obtained
+// for the target
+func (t Target) needsCredentials() bool {
+	return !t.Current && t.Auth == nil && t.credentialsErr == nil
 }
 
 // Label returns the display name used to prefix result items

@@ -138,6 +138,10 @@ type attemptState struct {
 	// sections holds, by target label, the sections which ran and the
 	// error which stopped each (nil when it ran to the end)
 	sections map[string]map[string]error
+	// stopped is the error which stopped the attempt before the targets
+	// (only set with ContinueOnError, where the errors of the targets are kept
+	// apart)
+	stopped error
 }
 
 func (a *attemptState) tenantsDone(err error) {
@@ -181,7 +185,8 @@ func (a *attemptState) sectionDone(target *Target, section string, err error) {
 // Never retried: a run stopped by a failing pre hook or by cancellation,
 // failed hooks, and microservices which didn't become ready (the retry would
 // upload a version which just failed to start). Hooks around the sections
-// which run again run again too.
+// which run again run again too. With ContinueOnError, a failing pre hook of a
+// target only leaves out that target.
 //
 // Results holds one result per item: the result of its last attempt when
 // it failed before (with the number of attempts), else its first result.
@@ -224,6 +229,14 @@ func (s *Syncer) applyAttempt(ctx context.Context, manifest *Manifest, only []st
 	s.retry = plan
 	s.attempt = &attemptState{}
 	err := s.Apply(ctx, manifest, only)
+	if s.ContinueOnError && !errors.As(err, new(*targetErrors)) {
+		// The attempt did not get to the targets, or they all succeeded:
+		// the errors of targets which were not retried are still reported
+		s.attempt.stopped = err
+		if failed := s.state().failures.err(); failed != nil {
+			err = errors.Join(err, failed)
+		}
+	}
 	s.lastAttempt = s.Results
 	s.Results = mergeAttemptResults(earlier, s.Results)
 	return err
@@ -259,10 +272,15 @@ func (s *Syncer) resetRunCaches() {
 // nextRetry works out what the next attempt applies from the last one, or
 // returns nil when nothing is left to retry
 func (s *Syncer) nextRetry(only []string, runErr error) *retryPlan {
-	if errors.As(runErr, new(hookError)) || errors.Is(runErr, context.Canceled) {
+	prev, attempt := s.retry, s.attempt
+	stopErr := runErr
+	if s.ContinueOnError {
+		// The errors of the targets don't end the run
+		stopErr = attempt.stopped
+	}
+	if errors.As(stopErr, new(hookError)) || errors.Is(runErr, context.Canceled) {
 		return nil
 	}
-	prev, attempt := s.retry, s.attempt
 
 	next := &retryPlan{
 		commands: map[string]map[string]int{},
@@ -329,6 +347,10 @@ func (s *Syncer) nextRetry(only []string, runErr error) *retryPlan {
 
 	next.targets = map[string][]string{}
 	for _, label := range attempt.targets {
+		if s.ContinueOnError && errors.As(s.state().failures.get(label), new(hookError)) {
+			// Its pre hook failed, which is never retried
+			continue
+		}
 		planned := prev.targetSections(label, only)
 		var again []string
 		for _, section := range targetSections(planned) {

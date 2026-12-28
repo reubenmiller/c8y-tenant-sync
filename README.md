@@ -192,6 +192,7 @@ The binary also runs on its own (for example in CI) with the same `C8Y_*` variab
 | `--fail-on-change` | | Exit with code `2` when any item was created, updated, deleted or planned and nothing failed (drift check); errors still exit `1`, see [Exit codes](#exit-codes) |
 | `--retries` | `3` | How often a failed request is retried (0–10; `0` turns retries off), see [Retries and timeouts](#retries-and-timeouts) |
 | `--timeout` | | Time limit of a single request, e.g. `10m` (default: no limit for platform requests, `30m` for downloads), see [Retries and timeouts](#retries-and-timeouts) |
+| `--on-error` | `stop` | What to do after a target tenant stops with an error: `stop` starts no further tenants, `continue` applies the others too and reports all errors at the end. A failed item never stops the run, see [Continuing after a failed target](#continuing-after-a-failed-target) |
 | `--retry-failed` | `0` | After the run, apply the sections with failed items again, up to this many times (0–10), see [Retrying failed items](#retrying-failed-items) |
 | `--retry-failed-delay` | `30s` | Wait before the first `--retry-failed` retry, doubled for each further one (at most 5m) |
 | `--wait` | `none` | Wait until the microservices uploaded in the run are ready: `none`, `deferred` or `blocking`; the default for entries without `wait.mode`, see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready) |
@@ -235,7 +236,7 @@ c8y tenant-sync run tenant.yaml --retry-failed 2 --report report.json
 - Only the sections with failed items run again, and only for the target tenants they failed in. A section stopped by an error runs again together with every section after it, and targets the run never reached run in full.
 - Items which succeeded are not changed again: a section compares the tenant with the manifest, so it finds them unchanged.
 - Commands run only the failed group again, from the failed action on. Actions which succeeded don't run twice.
-- Hooks around what runs again (the `pre` and `post` hooks of the target and of the section) run again. A failed hook is never retried, and a failing `pre` hook ends the run without retries.
+- Hooks around what runs again (the `pre` and `post` hooks of the target and of the section) run again. A failed hook is never retried, and a failing `pre` hook ends the run without retries (with [`--on-error continue`](#continuing-after-a-failed-target), only the target whose hook failed is not retried).
 - A microservice which didn't become ready (see [Waiting until a microservice is ready](#waiting-until-a-microservice-is-ready)) is not retried, since the retry would deploy the version which just failed to start.
 - The retries wait `--retry-failed-delay` (default `30s`) before the first retry, doubled for each further one, at most 5 minutes. Nothing is retried with `--dry`.
 
@@ -295,7 +296,7 @@ The JSON report:
 | `host` | Cumulocity host of the session (omitted in dry-run without a session) |
 | `startTime`, `durationSeconds` | When the sync started (UTC) and how long it took |
 | `dryRun` | `true` for a dry run (all changes are `planned`) |
-| `error` | Why the run was aborted, e.g. a failing pre hook (omitted otherwise) |
+| `error` | Why the run was aborted, e.g. a failing pre hook, or with `--on-error continue` the errors of all target tenants which stopped, one per line (omitted otherwise) |
 | `summary.status` | `success`, or `failed` when an item failed or the run was aborted |
 | `summary.total`, `summary.changes`, `summary.counts` | Number of items, of created/updated/planned items, and of items per action (`created`, `updated`, `unchanged`, `skipped`, `executed`, `planned`, `failed`) |
 | `results[].tenant` | Target tenant; only set when the run covers tenants other than the current one ([target tenants](#target-tenants)) |
@@ -2431,11 +2432,25 @@ c8y tenant-sync run tenant.yaml --all-children --workers 4
 Go-c8y-cli releases after v2.60.0 also pass `--workers` placed before the extension name (`c8y --workers 4 tenant-sync run ...`), as well as a `workers` value set in the go-c8y-cli settings. With older versions, give `--workers` after `tenant-sync`, since they pass only `--dry` and `--insecure` from the flags before the extension name. Without the flag, the go-c8y-cli workers setting `C8Y_SETTINGS_DEFAULTS_WORKERS` applies, then `targets.workers`. A setting above 20 is capped at 20 with a warning, since go-c8y-cli allows more workers for its own commands.
 
 - **Order.** The `tenants` section still runs once first, then the targets are resolved and every [source](#sources) is resolved once. Microservices and web applications owned by the parent tenant are still created and uploaded once: a target which needs one while another target uploads it waits for that upload. The sections of one target run in the usual order.
-- **Failures.** A failing target stops only itself, but no further targets are started after it, so a broken manifest is not applied to the whole fleet. The targets already running finish. The run fails with the errors of every failed target, each naming its tenant, and [`--retry-failed`](#retrying-failed-items) applies the failed sections of each target again. Ctrl+C stops all targets, and the credentials are still released.
+- **Failures.** A failing target stops only itself, but no further targets are started after it, so a broken manifest is not applied to the whole fleet. The targets already running finish. The run fails with the errors of every failed target, each naming its tenant, and [`--retry-failed`](#retrying-failed-items) applies the failed sections of each target again. With [`--on-error continue`](#continuing-after-a-failed-target) the remaining targets are applied too. Ctrl+C stops all targets, and the credentials are still released.
 - **Output.** The lines of each target are collected and printed as one block, headed by `🏢 Tenant: ...`, when the target is done. On a terminal the [live progress view](#progress-output) shows the running targets below the blocks. With plain output (CI, logs, `--noProgress`) a progress line is printed when a target starts and ends instead (`▶ t12345 (acme.example.com) started`, `✓ t12345 (acme.example.com) done (12.3s)`, `✗ t12345 (acme.example.com) failed (12.3s)`). With `--verbose` or `--debug` the lines are printed as they happen instead, each prefixed with the tenant ID (`[t12345]`). Log lines on stderr (such as `Retrying request` warnings) are not grouped with their target; the retry warnings of Cumulocity requests name it with a `tenant=` attribute. The reports are the same as for a sequential run.
 - **Progress.** See [Progress output](#progress-output) for the live view, the heartbeat lines of plain output and the GitHub Actions groups.
 - **Hooks.** Hooks run per target, so the hooks of different targets can run at the same time. A hook which writes to a fixed file or depends on global state may break: use per-tenant paths, for example with `$C8Y_TENANT`.
 - **Load on the platform.** All targets usually live on the same Cumulocity instance, so concurrent targets multiply the request rate. Values of 2 to 5 suit most fleets; measure before going higher. Software uploads within a target still use `--concurrency`, so the worst case of concurrent uploads is the product of both values. `429` responses are retried (see [Retries and timeouts](#retries-and-timeouts)).
+
+#### Continuing after a failed target
+
+By default no further targets are started after one stops with an error, so a broken manifest is not applied to the whole fleet. With `--on-error continue` the run continues, so one tenant with a problem does not hold up the others:
+
+```bash
+c8y tenant-sync run tenant.yaml --all-children --on-error continue --report report.json
+```
+
+- **What stops a target.** A failing `pre` hook (of the target or of a section), or a section which can't run at all, for example because its existing items can't be listed. The remaining sections of that target are skipped. A failed item is different: it is recorded, and the run continues with the next item, section and target, with either value of `--on-error`.
+- **Result.** Every selected target is attempted, one after another or with `--workers`. The run then prints the summary with the failed items of all targets, and fails with exit code `1` and the errors of all targets which stopped, each naming its tenant. The `error` field of the [report](#run-reports) holds the same list. `--fail-on-change` exits `1` too, since errors win.
+- **Credentials.** A target whose own credentials can't be obtained (no matching session, a rejected admin login, a refused subscription of the credentials application) is left out and reported as failed, and the other targets are applied. With `--on-error stop` it stops the run before any target is applied.
+- **What still stops the run.** Everything before the targets which is not specific to one of them: the `tenants` section, looking up the targets, creating the credentials application, and the hooks of the `microservices` section when it runs [before the credentials are created](#target-tenants). Ctrl+C also stops the run: no further targets start.
+- **Retries.** With [`--retry-failed`](#retrying-failed-items), only the targets which failed are applied again, including those without credentials. A target whose `pre` hook failed is not retried and stays in the errors of the run.
 
 In multi-tenant runs every result line and the hook environment (`C8Y_TENANT`, `C8Y_USERNAME`, `C8Y_PASSWORD`) are scoped to the tenant being applied, and the header of each tenant names its domain and company next to its ID:
 
@@ -2606,7 +2621,7 @@ c8y tenant-sync run customer-a.yaml
 
 ### Hooks
 
-Pre and post hooks run arbitrary commands around the sync, for example go-c8y-cli calls for anything outside the manifest's scope. Hooks execute via `sh -c` from the manifest directory with the current environment (including the `C8Y_*` session variables) passed through. A failing pre hook aborts the run; post hooks always run (also after section failures) and their failures are reported without aborting. Hooks run regardless of `--only`, and are only printed (not executed) in dry-run mode. In multi-tenant runs hooks execute once per target tenant (with [`targets.workers`](#applying-targets-concurrently) above 1, the hooks of different targets may run at the same time), with `C8Y_TENANT`, `C8Y_USERNAME` and `C8Y_PASSWORD` overridden to that tenant's resolved credentials (and `C8Y_TOKEN` cleared).
+Pre and post hooks run arbitrary commands around the sync, for example go-c8y-cli calls for anything outside the manifest's scope. Hooks execute via `sh -c` from the manifest directory with the current environment (including the `C8Y_*` session variables) passed through. A failing pre hook aborts the run (with [`--on-error continue`](#continuing-after-a-failed-target), only the target it ran for); post hooks always run (also after section failures) and their failures are reported without aborting. Hooks run regardless of `--only`, and are only printed (not executed) in dry-run mode. In multi-tenant runs hooks execute once per target tenant (with [`targets.workers`](#applying-targets-concurrently) above 1, the hooks of different targets may run at the same time), with `C8Y_TENANT`, `C8Y_USERNAME` and `C8Y_PASSWORD` overridden to that tenant's resolved credentials (and `C8Y_TOKEN` cleared).
 
 ```yaml
 hooks:

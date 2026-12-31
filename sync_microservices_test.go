@@ -10,8 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
 // fakeMicroserviceTenant serves tenant t123, which has no subscriptions,
-// fakeMicroserviceTenant serves tenant t123, which may host microservices,
 // with the given microservices (none subscribed) and accepts creating,
 // uploading and subscribing
 func fakeMicroserviceTenant(t *testing.T, apps ...map[string]any) *fakeC8y {

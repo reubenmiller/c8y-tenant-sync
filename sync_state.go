@@ -73,6 +73,9 @@ type runCaches struct {
 	subscriptionCache map[string]subscriptions
 	// baseTenantID is the tenant of the credentials running the sync
 	baseTenantID string
+	// baseTenantIsParent is whether that tenant can have subtenants (nil:
+	// not read yet)
+	baseTenantIsParent *bool
 	// featureOverrides caches the per-tenant feature toggle overrides by
 	// feature key (tenant ID -> active)
 	featureOverrides map[string]map[string]bool

@@ -30,6 +30,10 @@ type Target struct {
 	// Current marks the current tenant (the one the base credentials belong to)
 	Current bool
 
+	// Selected marks the current tenant when the targets select it, and not
+	// only because no targets are given
+	Selected bool
+
 	// Auth carries the tenant-specific credentials. Nil means the base
 	// client credentials are used (only valid for the current tenant).
 	Auth *authentication.AuthOptions
@@ -108,7 +112,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec, expected
 	if !spec.HasRemoteSelection() {
 		// Current tenant only: the base credentials apply and no tenant
 		// lookups are needed (preserves the single-tenant behaviour)
-		return []Target{{Current: true}}, nil
+		return []Target{{Current: true, Selected: spec.selectsCurrent()}}, nil
 	}
 
 	current := s.Client.Tenants.Current.Get(ctx, currenttenant.GetOptions{})
@@ -125,6 +129,7 @@ func (s *Syncer) resolveTargets(ctx context.Context, spec *TargetsSpec, expected
 		}
 		seen[t.TenantID] = true
 		t.Current = t.TenantID == currentID
+		t.Selected = t.Current
 		targets = append(targets, t)
 	}
 
@@ -275,12 +280,12 @@ func (s *Syncer) listChildTenants(ctx context.Context, parentID string) ([]jsonm
 // resolving it (dry-run mode performs no API calls)
 func dryRunTargets(spec *TargetsSpec) []Target {
 	if !spec.HasRemoteSelection() {
-		return []Target{{Current: true}}
+		return []Target{{Current: true, Selected: spec.selectsCurrent()}}
 	}
 
 	var targets []Target
 	if spec.IncludesCurrent() {
-		targets = append(targets, Target{Current: true, TenantID: "current tenant"})
+		targets = append(targets, Target{Current: true, Selected: true, TenantID: "current tenant"})
 	}
 	if spec.AllChildren {
 		targets = append(targets, Target{TenantID: "all child tenants"})

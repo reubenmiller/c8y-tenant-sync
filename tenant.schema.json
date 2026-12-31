@@ -1865,8 +1865,7 @@
           ]
         },
         "subscribed": {
-          "type": "boolean",
-          "description": "Desired subscription state (defaults to true when omitted); false unsubscribes the microservice from the target tenant"
+          "$ref": "#/$defs/Subscription"
         },
         "key": {
           "type": "string",
@@ -3062,6 +3061,20 @@
       },
       "additionalProperties": false,
       "type": "object"
+    },
+    "Subscription": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string",
+          "enum": [
+            "auto"
+          ]
+        }
+      ],
+      "description": "Desired subscription state (defaults to true when omitted). false unsubscribes the microservice from the target tenant. auto subscribes the target tenant, except a tenant which can have subtenants (allowCreateTenants) when it is not selected as a target: the source is then only uploaded. It never unsubscribes"
     },
     "TargetCredentials": {
       "properties": {

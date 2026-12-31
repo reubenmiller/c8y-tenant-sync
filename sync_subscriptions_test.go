@@ -172,8 +172,8 @@ func TestApplicationUnsubscribe(t *testing.T) {
 
 	notSubscribed := false
 	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{
-		{Name: "smartrule", Subscribed: &notSubscribed},
-		{Name: "own-service", Subscribed: &notSubscribed},
+		{Name: "smartrule", Subscribed: subscription(SubscriptionFalse)},
+		{Name: "own-service", Subscribed: subscription(SubscriptionFalse)},
 	}))
 	require.NoError(t, s.SyncApplications(context.Background(), []ApplicationSpec{
 		{Name: "web-app", Subscribed: &notSubscribed},

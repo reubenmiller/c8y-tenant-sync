@@ -1,0 +1,34 @@
+{{- if .Values.cronJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "tenant-sync.fullname" . }}
+  labels:
+    {{- include "tenant-sync.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.cronJob.schedule | quote }}
+  {{- with .Values.cronJob.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  suspend: {{ .Values.cronJob.suspend }}
+  concurrencyPolicy: {{ .Values.cronJob.concurrencyPolicy }}
+  {{- if not (kindIs "invalid" .Values.cronJob.startingDeadlineSeconds) }}
+  startingDeadlineSeconds: {{ .Values.cronJob.startingDeadlineSeconds }}
+  {{- end }}
+  successfulJobsHistoryLimit: {{ .Values.cronJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.cronJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "tenant-sync.labels" . | nindent 8 }}
+    spec:
+      backoffLimit: {{ .Values.cronJob.backoffLimit }}
+      {{- with .Values.cronJob.activeDeadlineSeconds }}
+      activeDeadlineSeconds: {{ . }}
+      {{- end }}
+      {{- if not (kindIs "invalid" .Values.cronJob.ttlSecondsAfterFinished) }}
+      ttlSecondsAfterFinished: {{ .Values.cronJob.ttlSecondsAfterFinished }}
+      {{- end }}
+      template:
+        {{- include "tenant-sync.podSpec" (dict "root" . "args" .Values.cronJob.extraArgs "dry" .Values.cronJob.driftCheck) | nindent 8 }}
+{{- end }}

@@ -1,0 +1,15 @@
+apiVersion: v2
+name: tenant-sync
+description: Apply a c8y-tenant-sync manifest to a Cumulocity tenant from a Kubernetes Job or CronJob
+type: application
+# The chart is an example: copy it, or install it from a checkout of the repository
+version: 0.1.0
+# The image tag used when image.tag is empty
+appVersion: "0.16.0"
+home: https://github.com/reubenmiller/c8y-tenant-sync
+sources:
+  - https://github.com/reubenmiller/c8y-tenant-sync
+keywords:
+  - cumulocity
+  - c8y
+  - gitops

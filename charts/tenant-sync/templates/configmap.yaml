@@ -1,0 +1,12 @@
+{{- include "tenant-sync.validate" . }}
+{{- if not .Values.manifest.existingConfigMap }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tenant-sync.configMapName" . }}
+  labels:
+    {{- include "tenant-sync.labels" . | nindent 4 }}
+data:
+  {{ .Values.manifest.file }}: |
+    {{- include "tenant-sync.manifestContent" . | nindent 4 }}
+{{- end }}

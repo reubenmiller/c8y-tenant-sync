@@ -1,0 +1,11 @@
+# Only the Go sources and extension.yaml are needed to build the image
+.git
+.github
+.claude
+bin/
+dist/
+docs/
+charts/
+/c8y-tenant-sync
+*.secrets.yaml
+manifest.enc.yaml

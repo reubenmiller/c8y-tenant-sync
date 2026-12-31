@@ -37,3 +37,40 @@ jobs:
         run: |
           go build -o bin/c8y-tenant-sync .
           go run github.com/reubenmiller/go-c8y-cli/v2/cmd/c8y@latest extensions validate . --strict
+
+  # Builds the container image (without pushing it) and checks that it runs
+  # without a TTY on a read-only root filesystem
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: c8y-tenant-sync:test
+      - name: Run the image
+        run: |
+          set -eux
+          run() { docker run --rm -i --read-only --tmpfs /tmp "$@"; }
+          run c8y-tenant-sync:test --help
+          run c8y-tenant-sync:test --version
+          run --entrypoint c8y c8y-tenant-sync:test tenant-sync --version
+          printf 'tenantOptions:\n  - category: test\n    key: a\n    value: b\n' | run c8y-tenant-sync:test validate -
+
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: azure/setup-helm@v5
+      - name: Lint and render the chart
+        working-directory: charts/tenant-sync
+        run: |
+          set -eux
+          for values in ci/*.yaml; do
+            helm lint . --strict -f "$values"
+            helm template tenant-sync . -f "$values" > /dev/null
+          done
+          # Both modes in one release, and the Job without the hook
+          helm template tenant-sync . -f ci/job-values.yaml --set cronJob.enabled=true --set job.hook=false > /dev/null

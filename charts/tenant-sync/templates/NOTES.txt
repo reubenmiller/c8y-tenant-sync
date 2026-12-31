@@ -1,0 +1,17 @@
+{{- if .Values.job.enabled }}
+{{- if .Values.job.hook }}
+The Job {{ include "tenant-sync.fullname" . }} applied the manifest. Its log has the run report:
+
+  kubectl logs -n {{ .Release.Namespace }} job/{{ include "tenant-sync.fullname" . }}
+{{- else }}
+A Job applies the manifest. Its log has the run report:
+
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/instance={{ .Release.Name }} --tail=-1
+{{- end }}
+{{- end }}
+{{- if .Values.cronJob.enabled }}
+
+The CronJob {{ include "tenant-sync.fullname" . }} runs on "{{ .Values.cronJob.schedule }}"{{ if .Values.cronJob.driftCheck }} and fails when the tenant drifted from the manifest{{ end }}. Run it now with:
+
+  kubectl create job -n {{ .Release.Namespace }} --from=cronjob/{{ include "tenant-sync.fullname" . }} {{ include "tenant-sync.fullname" . }}-manual
+{{- end }}

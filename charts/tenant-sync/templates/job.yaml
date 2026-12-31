@@ -1,0 +1,30 @@
+{{- if .Values.job.enabled }}
+{{- $pod := include "tenant-sync.podSpec" (dict "root" . "args" .Values.job.extraArgs "dry" false) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- if .Values.job.hook }}
+  name: {{ include "tenant-sync.fullname" . }}
+  {{- else }}
+  {{- /* A Job's pod template is immutable, so a change gets a new Job name */}}
+  name: {{ printf "%s-%s" (include "tenant-sync.fullname" .) ($pod | sha256sum | trunc 8) }}
+  {{- end }}
+  labels:
+    {{- include "tenant-sync.labels" . | nindent 4 }}
+  {{- if .Values.job.hook }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-weight: "0"
+  {{- end }}
+spec:
+  backoffLimit: {{ .Values.job.backoffLimit }}
+  {{- with .Values.job.activeDeadlineSeconds }}
+  activeDeadlineSeconds: {{ . }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .Values.job.ttlSecondsAfterFinished) }}
+  ttlSecondsAfterFinished: {{ .Values.job.ttlSecondsAfterFinished }}
+  {{- end }}
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}

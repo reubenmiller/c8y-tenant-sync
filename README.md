@@ -1274,13 +1274,7 @@ With a `source`, the microservice is also created when missing (`contextPath` de
 
 The source is downloaded before the microservice is created, so a failed download does not leave a microservice without a binary behind.
 
-Hosting your own microservices requires the tenant running the sync to be subscribed to the `feature-microservice-hosting` application, which its parent tenant (or your Cumulocity provider) controls. Before uploading, the subscriptions of the tenant are checked. Without the feature application, the entry fails before anything is downloaded or created:
-
-```
-  ✗ [microservices] cloud-http-proxy (failed): the tenant t12345 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway
-```
-
-The check only applies when an upload is needed, and is skipped when the subscriptions can't be read or when the sync runs in the `management` tenant, which can host microservices without the feature application. A parent tenant can enable hosting for its child tenants with tenant-sync, for example with `tenants[].applications: [feature-microservice-hosting]`.
+Hosting your own microservices requires the tenant running the sync to be subscribed to the `feature-microservice-hosting` application, which its parent tenant (or your Cumulocity provider) controls. The `management` tenant doesn't need it. The subscription is not checked beforehand: when the platform refuses the upload (403), the entry fails with a hint about the subscription and the required role. A microservice which was created for the refused upload stays without a binary, and the next run retries the upload. A parent tenant can enable hosting for its child tenants with tenant-sync, for example with `tenants[].applications: [feature-microservice-hosting]`.
 
 ```yaml
 microservices:

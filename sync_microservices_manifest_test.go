@@ -220,22 +220,6 @@ func TestMicroserviceNewVersionIsUploadedWithManifestOverrides(t *testing.T) {
 	assert.Equal(t, "AUTO", uploadedManifest(t, uploads[0])["scale"])
 }
 
-func TestMicroserviceManifestDriftChecksHostingBeforeUploading(t *testing.T) {
-	f := newFakeC8y(t)
-	f = fakeHostingTenant(t, false, microservice(f.server.URL, map[string]any{
-		"activeVersionId": "9", "manifest": storedManifest(t, shippedManifest()),
-	}))
-
-	// Nothing differs: no upload, so no hosting check
-	r := syncServiceWithManifest(t, f, manifestZip(t, "my-service-1.1.0.zip", shippedManifest()), &MicroserviceManifestSpec{})
-	assert.Equal(t, ActionUnchanged, r.Action, r.Err)
-
-	r = syncServiceWithManifest(t, f, manifestZip(t, "my-service-1.1.0.zip", shippedManifest()), &MicroserviceManifestSpec{Replicas: intPtr(2)})
-	assert.Equal(t, ActionFailed, r.Action)
-	assert.ErrorContains(t, r.Err, "can't host microservices")
-	assert.Empty(t, f.Requests(http.MethodPost, "/application/applications/51/binaries"))
-}
-
 func TestMicroserviceManifestOverrideFailures(t *testing.T) {
 	tests := []struct {
 		name      string

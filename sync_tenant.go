@@ -549,12 +549,6 @@ func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string,
 	// manifest decides, which needs the shipped manifest from the download
 	checkManifest := exists && reason == ""
 
-	// A microservice can only be uploaded into a tenant which may host
-	// microservices: fail before downloading and creating anything
-	if !checkManifest && !s.checkMicroserviceHosting(ctx, entry) {
-		return "", false
-	}
-
 	// Download before creating the application, so a failed download does
 	// not leave an application without a binary behind
 	files, ok := s.resolveSource(entry.section, entry.name, *entry.source)
@@ -595,9 +589,6 @@ func (s *Syncer) createApplication(ctx context.Context, entry appEntry) (string,
 				return s.recordUnchangedBinary(ctx, entry, app.Data, detail)
 			}
 			reason = "manifest: " + strings.Join(drift, ", ")
-			if !s.checkMicroserviceHosting(ctx, entry) {
-				return "", false
-			}
 		}
 		overrides = " with manifest overrides"
 	}
@@ -746,21 +737,6 @@ func (s *Syncer) deleteOldBinaries(ctx context.Context, entry appEntry, appID, a
 	return note, rotate.Err
 }
 
-// checkMicroserviceHosting records a failure and returns false when the
-// entry is a microservice which the tenant running the sync can't host
-// (unless --replace is given)
-func (s *Syncer) checkMicroserviceHosting(ctx context.Context, entry appEntry) bool {
-	if entry.section != SectionMicroservices || s.Replace {
-		return true
-	}
-	if owner, hosting := s.microserviceHosting(ctx); !hosting {
-		s.record(entry.section, entry.name, ActionFailed, "",
-			fmt.Errorf("the tenant %s is not subscribed to %s, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway", owner, FeatureMicroserviceHosting))
-		return false
-	}
-	return true
-}
-
 // overriddenManifest returns the manifest shipped in the downloaded zip with
 // the manifest overrides of the entry applied. A failure is recorded.
 func (s *Syncer) overriddenManifest(entry appEntry, file ResolvedFile) (map[string]any, error) {
@@ -807,24 +783,6 @@ func contextPathManifest(entry appEntry, file ResolvedFile, desired map[string]a
 // FeatureMicroserviceHosting is the feature application which allows a tenant
 // to host its own microservices. The parent tenant subscribes it.
 const FeatureMicroserviceHosting = "feature-microservice-hosting"
-
-// microserviceHosting reports whether the tenant running the sync (which
-// owns the microservices it uploads) may host microservices. Only a
-// subscription list which could be read and lacks the feature application
-// counts as "no": when it can't be read, the upload is tried. The management
-// tenant has no parent to subscribe it and hosts microservices without it.
-func (s *Syncer) microserviceHosting(ctx context.Context) (string, bool) {
-	owner := s.baseTenant(ctx)
-	if owner == "" || owner == ManagementTenant {
-		return owner, true
-	}
-	subs, known := s.tenantSubscriptions(ctx, owner, true)
-	if !known {
-		return owner, true
-	}
-	_, subscribed := subs.find(FeatureMicroserviceHosting, "")
-	return owner, subscribed
-}
 
 // cacheAppSelfLink stores an application self link for reuse by later targets
 func (s *Syncer) cacheAppSelfLink(name, selfLink string) string {

@@ -3074,7 +3074,7 @@
           ]
         }
       ],
-      "description": "Desired subscription state (defaults to true when omitted). false unsubscribes the microservice from the target tenant. auto subscribes the target tenant, except the management tenant when it is not selected as a target: the source is then only uploaded. It never unsubscribes"
+      "description": "Desired subscription state (defaults to true when omitted). false unsubscribes the microservice from the target tenant. auto subscribes the target tenant, except a tenant which can have subtenants (allowCreateTenants) when it is not selected as a target: the source is then only uploaded. It never unsubscribes"
     },
     "TargetCredentials": {
       "properties": {

@@ -1266,7 +1266,7 @@ To change such subscriptions, run `c8y tenant-sync` from the owner tenant with a
 
 #### Subscribing microservices only to selected targets
 
-With `subscribed: auto`, one manifest can upload a microservice into the `management` tenant and subscribe it only to the tenants which are selected as targets:
+With `subscribed: auto`, one manifest can upload a microservice into a parent tenant (such as the `management` tenant) and subscribe it only to the tenants which are selected as targets:
 
 ```yaml
 microservices:
@@ -1277,16 +1277,16 @@ microservices:
 ```
 
 ```bash
-c8y tenant-sync run tenant.yaml                  # in the management tenant: only uploads the microservice
+c8y tenant-sync run tenant.yaml                  # in a parent tenant: only uploads the microservice
 c8y tenant-sync run tenant.yaml --target t12345  # uploads it when needed, and subscribes t12345
 ```
 
-- Every tenant which the targets select (with a target flag or the [`targets` section](#target-tenants)) is subscribed, also the `management` tenant when it is selected itself.
-- Without a selection, the target is the tenant of the session. It is subscribed, except when it is the `management` tenant: the subscription is then reported as `skipped`. Other parent tenants are subscribed like any other tenant.
-- `auto` never unsubscribes: a `management` tenant which is already subscribed stays subscribed.
+- Every tenant which the targets select (with a target flag or the [`targets` section](#target-tenants)) is subscribed, also a parent tenant when it is selected itself, for example with its own ID in `--target` or with `targets.current: true`.
+- Without a selection, the target is the tenant of the session. It is subscribed, except when it can have subtenants (`allowCreateTenants` in `c8y currenttenant get`, and always for the `management` tenant), even if it has none yet: the subscription is then reported as `skipped`.
+- `auto` never unsubscribes: a parent tenant which is already subscribed stays subscribed.
 - Without a `source`, the same rules apply to the subscription, and nothing is uploaded.
 - A binary uploaded without a subscription is not [waited for](#waiting-until-a-microservice-is-ready).
-- `--dry` reads which tenant the session belongs to, so it shows whether the tenant would be subscribed.
+- `--dry` reads whether the tenant of the session can have subtenants, so it shows whether the tenant would be subscribed.
 - Only `microservices` accept `auto`, not `applications`.
 
 #### Microservices from a source

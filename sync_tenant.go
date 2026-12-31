@@ -189,7 +189,7 @@ type appEntry struct {
 	appType    string // lookup filter: MICROSERVICE, HOSTED or "" (any)
 	subscribed bool
 	// autoSubscribe is subscribed: auto of a microservice (see
-	// leavesManagementTenant)
+	// leavesParentTenant)
 	autoSubscribe bool
 	key           string
 	context       string
@@ -388,9 +388,13 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			continue
 		}
 
-		leave, _ := s.leavesManagementTenant(ctx, entry)
+		leave, err := s.leavesParentTenant(ctx, entry)
+		if err != nil {
+			s.record(entry.section, entry.name, ActionFailed, "", fmt.Errorf("failed to read whether the current tenant can have subtenants: %w", err))
+			continue
+		}
 		if leave && entry.source == nil {
-			s.recordNotSubscribed(entry)
+			s.recordNotSubscribed(entry, tenantID)
 			continue
 		}
 
@@ -418,7 +422,7 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			continue
 		}
 		if leave {
-			s.recordNotSubscribed(entry)
+			s.recordNotSubscribed(entry, tenantID)
 			continue
 		}
 

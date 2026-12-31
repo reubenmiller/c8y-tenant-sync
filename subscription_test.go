@@ -26,6 +26,16 @@ func fakeManagementTenant(t *testing.T, subscribed ...map[string]any) *fakeC8y {
 	return f
 }
 
+// fakeSubtenantCreator is fakeMicroserviceTenant with a tenant which can have
+// subtenants
+func fakeSubtenantCreator(t *testing.T) *fakeC8y {
+	f := fakeMicroserviceTenant(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{
+		"name": "t123", "allowCreateTenants": true, "applications": map[string]any{"references": []any{}},
+	})
+	return f
+}
+
 func autoService(t *testing.T) MicroserviceSpec {
 	return MicroserviceSpec{Name: "my-service", Subscribed: subscription(SubscriptionAuto), Source: &Source{Path: serviceZip(t, "my-service-1.1.0.zip")}}
 }
@@ -60,24 +70,25 @@ microservices:
 }
 
 func TestAutoSubscriptionOfTheSessionsTenant(t *testing.T) {
+	management := func(t *testing.T) *fakeC8y { return fakeManagementTenant(t) }
+	plain := func(t *testing.T) *fakeC8y { return fakeMicroserviceTenant(t) }
 	tests := []struct {
 		name       string
-		management bool
+		fake       func(*testing.T) *fakeC8y
 		targets    *TargetsSpec
 		tenant     string
 		subscribed bool
 	}{
-		{name: "management tenant without targets", management: true, tenant: ManagementTenant, subscribed: false},
-		{name: "management tenant selected by ID", management: true, targets: &TargetsSpec{Tenants: []string{ManagementTenant}}, tenant: ManagementTenant, subscribed: true},
-		{name: "management tenant selected with current", management: true, targets: &TargetsSpec{Current: boolPtr(true)}, tenant: ManagementTenant, subscribed: true},
-		{name: "another tenant without targets", tenant: "t123", subscribed: true},
+		{name: "management tenant without targets", fake: management, tenant: ManagementTenant, subscribed: false},
+		{name: "management tenant selected by ID", fake: management, targets: &TargetsSpec{Tenants: []string{ManagementTenant}}, tenant: ManagementTenant, subscribed: true},
+		{name: "management tenant selected with current", fake: management, targets: &TargetsSpec{Current: boolPtr(true)}, tenant: ManagementTenant, subscribed: true},
+		{name: "parent tenant without targets", fake: fakeSubtenantCreator, tenant: "t123", subscribed: false},
+		{name: "parent tenant selected by ID", fake: fakeSubtenantCreator, targets: &TargetsSpec{Tenants: []string{"t123"}}, tenant: "t123", subscribed: true},
+		{name: "tenant without subtenants", fake: plain, tenant: "t123", subscribed: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f := fakeMicroserviceTenant(t)
-			if tt.management {
-				f = fakeManagementTenant(t)
-			}
+			f := tt.fake(t)
 			s := newFakeSyncer(t, f)
 			s.Targets = tt.targets
 			require.NoError(t, s.Apply(context.Background(), &Manifest{Microservices: []MicroserviceSpec{autoService(t)}}, nil))
@@ -91,7 +102,7 @@ func TestAutoSubscriptionOfTheSessionsTenant(t *testing.T) {
 			}
 			assert.Zero(t, subscribeRequests(f, tt.tenant))
 			assert.Equal(t, ActionSkipped, last.Action)
-			assert.Equal(t, "the management tenant is not subscribed (subscribed: auto); use --target to subscribe a tenant", last.Detail)
+			assert.Equal(t, "tenant "+tt.tenant+" is not subscribed, since it can have subtenants (subscribed: auto); use --target to subscribe a tenant", last.Detail)
 		})
 	}
 }
@@ -131,17 +142,17 @@ func TestAutoSubscriptionWithoutSource(t *testing.T) {
 
 func TestAutoSubscriptionDryRun(t *testing.T) {
 	const upload = "create/upload if missing, then "
-	const leave = "leave the subscription of the management tenant as it is (subscribed: auto; use --target to subscribe a tenant)"
+	const leave = "leave the subscription of the session's tenant as it is (subscribed: auto; it can have subtenants, use --target to subscribe a tenant)"
 	tests := []struct {
 		name    string
 		tenant  func(*testing.T) *fakeC8y
 		targets *TargetsSpec
 		want    string
 	}{
-		{name: "management tenant without targets", tenant: func(t *testing.T) *fakeC8y { return fakeManagementTenant(t) }, want: upload + leave},
-		{name: "management tenant with a target", tenant: func(t *testing.T) *fakeC8y { return fakeManagementTenant(t) }, targets: &TargetsSpec{Tenants: []string{"t123"}}, want: upload + "subscribe; after an upload, wait until ready (deferred, timeout 5m)"},
+		{name: "parent tenant without targets", tenant: fakeSubtenantCreator, want: upload + leave},
+		{name: "parent tenant with a target", tenant: fakeSubtenantCreator, targets: &TargetsSpec{Tenants: []string{"t123"}}, want: upload + "subscribe; after an upload, wait until ready (deferred, timeout 5m)"},
 		{name: "another tenant", tenant: func(t *testing.T) *fakeC8y { return fakeMicroserviceTenant(t) }, want: upload + "subscribe; after an upload, wait until ready (deferred, timeout 5m)"},
-		{name: "without a session", want: upload + "subscribe (subscribed: auto; not when the session's tenant is management, which could not be read); after an upload, wait until ready (deferred, timeout 5m)"},
+		{name: "without a session", want: upload + "subscribe (subscribed: auto; not when the session's tenant can have subtenants, which could not be read); after an upload, wait until ready (deferred, timeout 5m)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,4 +166,16 @@ func TestAutoSubscriptionDryRun(t *testing.T) {
 			assert.Equal(t, tt.want, resultFor(t, s, SectionMicroservices).Detail)
 		})
 	}
+}
+
+func TestAutoSubscriptionFailsWhenTheTenantCannotBeRead(t *testing.T) {
+	f := fakeMicroserviceTenant(t)
+	f.JSON("GET /tenant/currentTenant", http.StatusForbidden, forbidden)
+	s := newFakeSyncer(t, f)
+	s.activeTarget = &Target{TenantID: "t123", Current: true}
+	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{autoService(t)}))
+
+	assert.ErrorContains(t, resultFor(t, s, SectionMicroservices).Err, "failed to read whether the current tenant can have subtenants")
+	assert.Empty(t, exactRequests(f, http.MethodPost, "/application/applications"), "nothing is uploaded")
+	assert.Zero(t, subscribeRequests(f, "t123"))
 }

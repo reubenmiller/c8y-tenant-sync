@@ -125,8 +125,7 @@ func subscriptionsFromCurrentTenant(references []gjson.Result) subscriptions {
 	return subs
 }
 
-// baseTenant returns the tenant of the credentials running the sync (empty
-// when it can't be read, e.g. in a dry run without a session)
+// baseTenant returns the tenant of the credentials running the sync
 func (s *Syncer) baseTenant(ctx context.Context) (tenantID string) {
 	// Targets which need it at the same time wait for one read
 	st := s.state()
@@ -134,11 +133,7 @@ func (s *Syncer) baseTenant(ctx context.Context) (tenantID string) {
 		tenantID = st.root.baseTenantID
 		return tenantID != ""
 	}, func() {
-		client := s.readClient()
-		if client == nil {
-			return
-		}
-		if tenant := client.Tenants.Current.Get(ctx, currenttenant.GetOptions{}); tenant.Err == nil {
+		if tenant := s.Client.Tenants.Current.Get(ctx, currenttenant.GetOptions{}); tenant.Err == nil {
 			tenantID = tenant.Data.Name()
 			s.setBaseTenant(tenantID)
 		}

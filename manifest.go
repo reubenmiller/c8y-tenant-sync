@@ -484,8 +484,8 @@ type MicroserviceSpec struct {
 	// Subscribed declares the desired subscription state (defaults to true).
 	// With subscribed: false the microservice is unsubscribed from the
 	// target tenant (and never created/uploaded, even when a source is given).
-	// With subscribed: auto the management tenant is only subscribed when the
-	// targets select it.
+	// With subscribed: auto a tenant which can have subtenants is only
+	// subscribed when the targets select it.
 	Subscribed *Subscription `yaml:"subscribed" json:"subscribed,omitempty"`
 
 	Key         string `yaml:"key" json:"key,omitempty" jsonschema:"description=Application key used when creating the microservice from a source (defaults to <name>-application-key)"`

@@ -310,7 +310,7 @@ The Markdown report has a heading with the status, the run details, a table of c
 
 #### What a dry run compares
 
-A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `dashboards`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply. A dry run does not resolve [target tenants](#target-tenants) either: the results show the selection, such as `all child tenants`.
+A dry run records every write as `planned`. Only `alarmMapping`, `smartGroups`, `dashboards`, `loginOptions`, `inventoryRoles`, `users`, `globalRoleAssignments` and `deploymentManager` read the tenant in a dry run and report `unchanged` when nothing differs. The other sections, including `software`, `firmware`, `microservices`, `applications` and `tenantOptions`, list the work they would do or check as `planned` on every dry run, also right after a successful apply. For a microservice with `subscribed: auto`, a dry run reads only the tenant of the session. A dry run does not resolve [target tenants](#target-tenants) either: the results show the selection, such as `all child tenants`.
 
 In GitHub Actions the step summary is written automatically. Upload the JSON report as an artifact, also when the sync fails:
 
@@ -1263,6 +1263,31 @@ Subscriptions to applications which the tenant does not own, such as the built-i
 ```
 
 To change such subscriptions, run `c8y tenant-sync` from the owner tenant with a [targets section](#target-tenants) selecting the tenants to maintain. A denied request for an application which the target tenant or the running tenant owns is still a failure, since it points to missing permissions.
+
+#### Subscribing microservices only to selected targets
+
+With `subscribed: auto`, one manifest can upload a microservice into the `management` tenant and subscribe it only to the tenants which are selected as targets:
+
+```yaml
+microservices:
+  - name: my-microservice
+    subscribed: auto
+    source:
+      path: ./build/my-microservice.zip
+```
+
+```bash
+c8y tenant-sync run tenant.yaml                  # in the management tenant: only uploads the microservice
+c8y tenant-sync run tenant.yaml --target t12345  # uploads it when needed, and subscribes t12345
+```
+
+- Every tenant which the targets select (with a target flag or the [`targets` section](#target-tenants)) is subscribed, also the `management` tenant when it is selected itself.
+- Without a selection, the target is the tenant of the session. It is subscribed, except when it is the `management` tenant: the subscription is then reported as `skipped`. Other parent tenants are subscribed like any other tenant.
+- `auto` never unsubscribes: a `management` tenant which is already subscribed stays subscribed.
+- Without a `source`, the same rules apply to the subscription, and nothing is uploaded.
+- A binary uploaded without a subscription is not [waited for](#waiting-until-a-microservice-is-ready).
+- `--dry` reads which tenant the session belongs to, so it shows whether the tenant would be subscribed.
+- Only `microservices` accept `auto`, not `applications`.
 
 #### Microservices from a source
 

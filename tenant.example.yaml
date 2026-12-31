@@ -181,6 +181,8 @@ microservices:
   # subscribed: false unsubscribes the microservice. (Un)subscribing a
   # microservice not owned by the current tenant requires running from the
   # owner (parent) tenant, e.g. with a targets section.
+  # subscribed: auto subscribes the target tenants, but not the management
+  # tenant when the manifest is applied to it without selecting any targets.
   - name: cloud-remote-access
     subscribed: false
 

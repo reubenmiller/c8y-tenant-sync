@@ -188,9 +188,12 @@ type appEntry struct {
 	name       string
 	appType    string // lookup filter: MICROSERVICE, HOSTED or "" (any)
 	subscribed bool
-	key        string
-	context    string
-	source     *Source
+	// autoSubscribe is subscribed: auto of a microservice (see
+	// leavesManagementTenant)
+	autoSubscribe bool
+	key           string
+	context       string
+	source        *Source
 
 	// manifest overrides the cumulocity.json of a microservice source
 	manifest *MicroserviceManifestSpec
@@ -221,6 +224,8 @@ func microserviceEntry(spec MicroserviceSpec) appEntry {
 
 		keepBinaries: spec.KeepBinaries,
 		wait:         spec.Wait,
+
+		autoSubscribe: spec.AutoSubscribed(),
 	}
 }
 
@@ -305,15 +310,16 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 
 	if s.DryRun {
 		for _, entry := range entries {
-			detail := "subscribe"
+			subscribe, leave := s.plannedSubscription(ctx, entry)
+			detail := subscribe
 			if !entry.subscribed {
 				detail = "unsubscribe"
 			} else if entry.hosted != nil {
 				detail = "create tenant-owned copy if missing, upload the source when its version differs, then subscribe"
 			} else if entry.source != nil && entry.manifest != nil {
-				detail = "create/upload if missing or its manifest differs from the shipped manifest plus the overrides, then subscribe"
+				detail = "create/upload if missing or its manifest differs from the shipped manifest plus the overrides, then " + subscribe
 			} else if entry.source != nil {
-				detail = "create/upload if missing, then subscribe"
+				detail = "create/upload if missing, then " + subscribe
 			}
 			if entry.subscribed && entry.hosted != nil {
 				detail += plannedApplicationIdentity(*entry.hosted)
@@ -321,7 +327,7 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			if entry.subscribed && entry.hosted == nil && entry.source != nil && entry.keepBinaries > 0 {
 				detail += fmt.Sprintf("; keep the newest %d binaries", entry.keepBinaries)
 			}
-			if entry.subscribed && entry.hosted == nil && entry.source != nil {
+			if entry.subscribed && !leave && entry.hosted == nil && entry.source != nil {
 				detail += s.plannedWait(entry)
 			}
 			s.record(entry.section, entry.name, ActionPlanned, detail, nil)
@@ -382,6 +388,12 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 			continue
 		}
 
+		leave, _ := s.leavesManagementTenant(ctx, entry)
+		if leave && entry.source == nil {
+			s.recordNotSubscribed(entry)
+			continue
+		}
+
 		selfLink, ok := s.ensureApplication(ctx, entry)
 		if !ok {
 			continue
@@ -403,6 +415,10 @@ func (s *Syncer) syncSubscriptions(ctx context.Context, entries []appEntry) erro
 		if known && isSubscribed {
 			s.record(entry.section, entry.name, ActionUnchanged, "already subscribed", nil)
 			s.startWait(ctx, entry.name)
+			continue
+		}
+		if leave {
+			s.recordNotSubscribed(entry)
 			continue
 		}
 

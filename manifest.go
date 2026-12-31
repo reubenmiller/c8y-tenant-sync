@@ -205,6 +205,11 @@ func (t *TargetsSpec) IncludesCurrent() bool {
 	return !t.HasRemoteSelection()
 }
 
+// selectsCurrent reports whether current: true is given explicitly
+func (t *TargetsSpec) selectsCurrent() bool {
+	return t != nil && t.Current != nil && *t.Current
+}
+
 // HasRemoteSelection reports whether any selection mode other than the
 // current tenant is configured
 func (t *TargetsSpec) HasRemoteSelection() bool {
@@ -479,7 +484,9 @@ type MicroserviceSpec struct {
 	// Subscribed declares the desired subscription state (defaults to true).
 	// With subscribed: false the microservice is unsubscribed from the
 	// target tenant (and never created/uploaded, even when a source is given).
-	Subscribed *bool `yaml:"subscribed" json:"subscribed,omitempty" jsonschema:"description=Desired subscription state (defaults to true when omitted); false unsubscribes the microservice from the target tenant"`
+	// With subscribed: auto the management tenant is only subscribed when the
+	// targets select it.
+	Subscribed *Subscription `yaml:"subscribed" json:"subscribed,omitempty"`
 
 	Key         string `yaml:"key" json:"key,omitempty" jsonschema:"description=Application key used when creating the microservice from a source (defaults to <name>-application-key)"`
 	ContextPath string `yaml:"contextPath" json:"contextPath,omitempty" jsonschema:"description=Context path used when creating the microservice from a source (defaults to the name). It also replaces another contextPath declared in the cumulocity.json of the uploaded zip, so variants of one microservice (entries with the same source) can each have their own; at most one subscribed variant may leave it out"`
@@ -565,8 +572,15 @@ func (w *MicroserviceWaitSpec) validate() []string {
 	return errs
 }
 
+// IsSubscribed reports whether the microservice can be subscribed to a
+// target tenant (true and auto)
 func (m MicroserviceSpec) IsSubscribed() bool {
-	return m.Subscribed == nil || *m.Subscribed
+	return m.Subscribed == nil || *m.Subscribed != SubscriptionFalse
+}
+
+// AutoSubscribed reports whether the target decides about the subscription
+func (m MicroserviceSpec) AutoSubscribed() bool {
+	return m.Subscribed != nil && *m.Subscribed == SubscriptionAuto
 }
 
 // ExtensionSpec uploads a UI extension (a plugin package, shown on the

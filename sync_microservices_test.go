@@ -193,6 +193,21 @@ func TestMicroserviceHostingCheckNeedsAnUpload(t *testing.T) {
 	assert.Equal(t, ActionUnchanged, r.Action, r.Err)
 }
 
+func TestMicroserviceIsUploadedByTheManagementTenantWithoutHosting(t *testing.T) {
+	f := fakeHostingTenant(t, false)
+	f.JSON("GET /tenant/currentTenant", http.StatusOK, map[string]any{
+		"name": ManagementTenant, "applications": map[string]any{"references": []any{}},
+	})
+	s := newFakeSyncer(t, f)
+	s.activeTarget = &Target{TenantID: "t123"}
+	require.NoError(t, s.SyncMicroservices(context.Background(), []MicroserviceSpec{{Name: "my-service", Source: &Source{Path: serviceZip(t, "my-service.zip")}}}))
+
+	r := firstResult(s, "my-service")
+	assert.Equal(t, ActionCreated, r.Action, r.Err)
+	assert.Len(t, f.Requests(http.MethodPost, "/application/applications/50/binaries"), 1)
+	assert.Len(t, f.Requests(http.MethodPost, "/tenant/tenants/t123/applications"), 1, "the target tenant is subscribed")
+}
+
 func TestMicroserviceHostingUnknownTriesTheUpload(t *testing.T) {
 	f := fakeHostingTenant(t, false)
 	s := newFakeSyncer(t, f)

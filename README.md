@@ -1280,7 +1280,7 @@ Hosting your own microservices requires the tenant running the sync to be subscr
   ✗ [microservices] cloud-http-proxy (failed): the tenant t12345 is not subscribed to feature-microservice-hosting, so it can't host microservices: ask its parent tenant (or your Cumulocity provider) to subscribe it, or use --replace to try the upload anyway
 ```
 
-The check only applies when an upload is needed, and is skipped when the subscriptions can't be read. A parent tenant can enable hosting for its child tenants with tenant-sync, for example with `tenants[].applications: [feature-microservice-hosting]`.
+The check only applies when an upload is needed, and is skipped when the subscriptions can't be read or when the sync runs in the `management` tenant, which can host microservices without the feature application. A parent tenant can enable hosting for its child tenants with tenant-sync, for example with `tenants[].applications: [feature-microservice-hosting]`.
 
 ```yaml
 microservices:

@@ -811,10 +811,11 @@ const FeatureMicroserviceHosting = "feature-microservice-hosting"
 // microserviceHosting reports whether the tenant running the sync (which
 // owns the microservices it uploads) may host microservices. Only a
 // subscription list which could be read and lacks the feature application
-// counts as "no": when it can't be read, the upload is tried.
+// counts as "no": when it can't be read, the upload is tried. The management
+// tenant has no parent to subscribe it and hosts microservices without it.
 func (s *Syncer) microserviceHosting(ctx context.Context) (string, bool) {
 	owner := s.baseTenant(ctx)
-	if owner == "" {
+	if owner == "" || owner == ManagementTenant {
 		return owner, true
 	}
 	subs, known := s.tenantSubscriptions(ctx, owner, true)
